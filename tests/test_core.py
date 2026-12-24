@@ -7,7 +7,7 @@ import time
 import pytest
 
 from openswarm.harnesses import (PROMPT_ARG, AgyBackend, Backend, ClaudeBackend, CodexBackend, DshBackend, Launch,
-                                  TurnResult)
+                                  TurnResult, is_quota_error)
 from openswarm.daemon import Daemon
 from openswarm.store import Swarm, addressed_to, mentions, wake_trigger
 from openswarm.windows_cpu import _children
@@ -177,6 +177,54 @@ def test_failed_turn_is_reported_and_brief_is_resent(tmp_path):
     swarm.post("coordinator", "@w retry")
     _run_until(daemon, lambda s: s["members"]["w"].get("turns") == 2 and not daemon.turns)
     assert "got: You are \"w\"" in swarm.messages(0)[-1]["text"], "a worker with no session gets its brief again"
+
+
+def _failed_turn(swarm, script):
+    """One turn of a worker whose harness answers with ``script``: its report post and its member."""
+    _add(swarm, "w")
+    daemon = Daemon(swarm, {"fake": FakeBackend(script)})
+    _run_until(daemon, lambda s: s["members"]["w"].get("turns") == 1 and not daemon.turns)
+    return swarm.messages(0)[-1]["text"], swarm.read_state()["members"]["w"]
+
+
+QUOTA_FAILURE = """
+import json
+print(json.dumps({"ok": False, "error": "429 已达到 Token Plan 用量上限"}))
+"""
+
+CRASH_FAILURE = """
+import json
+print(json.dumps({"ok": False, "error": "bash: openswarm: command not found"}))
+"""
+
+
+def test_is_quota_error_reads_the_provider_wording():
+    for text in ("HTTP 429 Too Many Requests", '{"error":{"type":"rate_limit_error"}}',
+                 "insufficient_quota: You exceeded your current quota",
+                 "You are out of its allowance and not asked again before tomorrow",
+                 "429 已达到 Token Plan 用量上限", "本月剩余额度不足，请明天再来",
+                 "QuotaExceeded: free tier exhausted"):
+        assert is_quota_error(text), text
+    for text in ("bash: openswarm: command not found",
+                 'permission check failed for command "ls -la": user denied permission',
+                 "no output (exit 1)", "Not logged in", "Unknown model gpt-6.3-astra",
+                 "could not start: [Errno 2] port 4290 already in use", ""):
+        assert not is_quota_error(text), text
+
+
+def test_quota_failure_is_reported_as_quota(tmp_path):
+    text, member = _failed_turn(Swarm.create("t", cwd=str(tmp_path)), QUOTA_FAILURE)
+    assert "[quota]" in text and "[error]" not in text
+    assert "用量上限" in text, "the provider's own words survive into the report"
+    assert 'swarm{action:"model", name:"w", model:"..."}' in text and "will not restart on its own" in text
+    assert "Ran on:" in text and "@w" not in text, "the report must not wake the worker that just failed"
+    assert member["state"] == "waiting" and member["turns"] == 1 and "用量上限" in member["error"]
+
+
+def test_any_other_failure_is_still_reported_as_error(tmp_path):
+    text, member = _failed_turn(Swarm.create("t", cwd=str(tmp_path)), CRASH_FAILURE)
+    assert "[error]" in text and "[quota]" not in text and 'swarm{action:"model"' not in text
+    assert "command not found" in text and member["state"] == "waiting"
 
 
 def test_kill_stops_a_running_turn(tmp_path):
