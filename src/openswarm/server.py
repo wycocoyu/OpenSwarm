@@ -26,7 +26,7 @@ from . import compat, lessons, prompts, team, watchdog
 from .harnesses import BACKENDS, catalog, default_backend, worker_access
 from .daemon import ensure_daemon
 from .store import (LIVE_STATES, MAIN, NAME_RE, WAIT_BEAT, Swarm, about_to_wake, addressed_to, channel_of,
-                    check_channel, delivery, unread_for_coordinator, visible, wake_trigger)
+                    check_channel, delivery, mark_read, unread_for_coordinator, visible, wake_trigger)
 
 WAIT_POLL = 0.5
 IDLE_CONFIRM_SECONDS = 2.0
@@ -111,10 +111,7 @@ class Session:
         return {"head": state["head"], "you_have_read": self.me(state).get("last_read_seq", 0)}
 
     def mark_read(self, swarm: Swarm, seq: int) -> None:
-        with swarm.edit() as state:
-            member = state["members"].get(self.member)
-            if member is not None and seq > member.get("last_read_seq", 0):
-                member["last_read_seq"] = seq
+        mark_read(swarm, self.member, seq)
 
 
 def build_server() -> FastMCP:

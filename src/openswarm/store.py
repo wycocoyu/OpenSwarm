@@ -146,6 +146,18 @@ def delivery(state: dict[str, Any], author: str, text: str) -> dict[str, Any]:
     return {"wakes": wakes, "fyi": fyi, "to_user": author != USER and USER in named, "unknown": unknown}
 
 
+def mark_read(swarm: Swarm, name: str, seq: int) -> None:
+    """Move ``name``'s read cursor to ``seq``, never backwards.
+
+    Reading the board is what advances it: whoever hands a member its posts, a tool call or a
+    shell command, marks them read so the next read starts where this one stopped.
+    """
+    with swarm.edit() as state:
+        member = state["members"].get(name)
+        if member is not None and seq > member.get("last_read_seq", 0):
+            member["last_read_seq"] = seq
+
+
 def channel_of(msg: dict[str, Any]) -> str:
     return msg.get("channel") or MAIN
 

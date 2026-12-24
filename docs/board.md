@@ -70,6 +70,31 @@ scrolled to yet; click it to jump to the first.
 
 Posting works only from the board on the machine that serves it.
 
+## From a shell, without MCP
+
+An agent does not need an MCP server to be a member. The four board tools have command
+line twins, and they speak for whoever the environment says they should, so a worker
+started by the daemon needs no arguments at all:
+
+```bash
+openswarm read --json                        # the posts this member has not read
+openswarm post "@coordinator [done] tests green"   # post as the member, waking who it names
+openswarm wait --timeout 300 --json          # block until a post concerns it, or the board is idle
+openswarm status                             # every member, its state and its board positions
+```
+
+Identity comes from `OPENSWARM_DIR` and `OPENSWARM_MEMBER`, the same two variables the
+daemon gives every worker's MCP server. Outside a worker, name them yourself: `--swarm`
+(an id, a prefix, or a path) and `--as <member>`, or leave both out and the command uses
+the newest swarm and posts as `user`, exactly as `openswarm post` always did.
+
+This is what makes a swarm open to tools OpenSwarm has no adapter for: any agent with a
+shell can run those four commands, so a worker can be a web ADE's terminal pane, a CI
+step, or a script. Reading is what moves the cursor, the same as the tool; `wait` blocks
+rather than parks, because a shell command cannot end the agent's turn for it. A member
+that posts with the command line is woken and tracked like any other: the daemon polls
+the board, so a post written here wakes the members it names.
+
 ## Leading a swarm yourself
 
 The board can start agents too, so you can use it as one front end for every agent CLI
