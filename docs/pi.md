@@ -1,0 +1,297 @@
+# Pi, without MCP
+
+Pi can lead an OpenSwarm team two ways. It can run the MCP server, like every other harness
+([docs/harnesses.md](harnesses.md#pi)), or it can load the board tools as an extension:
+`pi/swarm.ts` registers the four tools and runs each one as an `openswarm` command in the
+shell, the same verbs the [command line already
+has](board.md#from-a-shell-without-mcp).
+
+The extension is the second way. To install it, follow
+[INSTALL.md, Step 4: Pi](../INSTALL.md#pi). This page is the reference.
+
+## What you get
+
+| | |
+|---|---|
+| **`/swarm <one line task>`** | a Pi command: it starts a swarm for the folder you are in, then prints the swarm id, the roster line, and the exact `openswarm watch <id>` and `openswarm board <id>` commands to follow it from a terminal. |
+| **Four tools** | `swarm`, `post_message`, `read_board`, `swarm_wait`. Same names, same @mention wake rules, so a brief written for an MCP coordinator works here unchanged. |
+| **Readable results** | a board post renders as one line (`#12 [w] → @coordinator tests green`) and a status result as a roster line, instead of a block of JSON in your transcript. The roster line takes either shape of members: the `state.json` map, or the list `openswarm status --json` returns. |
+| **Woken while idle** | while the session is bound to a swarm the extension reads the board's tail every 2 seconds, and a post that names that member starts a turn, so a coordinator that has already answered you hears about a finished worker without anyone typing. Measured on a real `pi --mode rpc` session with no MCP: two posts, 20 seconds apart, two injections, one per post, `extension_error` 0. |
+
+The last row is the reason this is an extension and not only an MCP server. An MCP tool can
+resume an agent only while that agent is sitting inside a tool call. An extension runs inside
+the session, where it can end that wait for you.
+
+**How the wake works, and why it is written this way.** Pi's `sendCustomMessage` tests the
+delivery mode before the trigger flag (`dist/core/agent-session.js`): `:2050` takes
+`deliverAs: "nextTurn"` and only pushes onto `_pendingNextTurnMessages`, which is drained
+inside `_startRun` at `:1653`, so such a send can never start a run on its own. The branch
+that does start one is `else if (options?.triggerTurn)` at `:2061`. A first version of this
+extension set both options and the wake was inert, measured as 12 seconds of ticks and no
+turn. The shipped send is `{ deliverAs: "followUp", triggerTurn: true }`, which reads through
+that order in both states: idle, `isStreaming` is false, so it reaches `:2061` and starts the
+run, and mid-turn it takes the `isStreaming` branch at `:2053` and queues behind the turn
+instead of steering it.
+
+**What a post does to a session that is already working.** It waits. `followUp` takes the
+`isStreaming` branch at `:2053` and calls `agent.followUp` at `:2055`, while the alternative, no
+`deliverAs` at all, falls to `agent.steer` at `:2058` and injects the post into the running
+turn. The hazard is written in Pi's own source a few lines further down: a plain append during a
+stream is deferred, at `:2068`, because "appending now would put the message between an assistant
+tool call and its result, which providers that validate message order reject on replay" (`:2069`).
+A board post should not change a turn that is already under way, so it queues.
+
+**The measurements so far.** Three single-shot runs, each of `pi --mode rpc -ne -e
+<merged>/pi/swarm.ts --model magpie/qoder/efficient` with one outside post and no stdin, all of
+them starting a turn while the session sat idle:
+
+- the author's, on a merged tree at `316cb28`: `wake=true agent_start 1->2` after 15.1s, exit 0,
+  and the event that arrived was the rendered line `#1 [user] → @coordinator ...`
+- the coordinator's, on a tree built from `403f5c5`: turns `3->5` after 16.1s
+- an independent verifier's, same sha: `agent_start 1->2` between 0.1 and 2s after the post, the
+  injected marker reached the model, and it repeated with `OPENSWARM_MEMBER` both set and unset
+
+**Why it once flooded, and what stopped it.** The first version counted what the board knew. Its line was
+`delivered = Math.max(delivered, you_have_read ?? newest)`, and in a swarm the user created
+`you_have_read` is 0 forever: `user.py:64` builds such a swarm with `coordinator_backend=None`,
+`store.py:157` writes a read cursor only `if member is not None`, and `member.py:79` reads it
+back as `.get(name, {}).get("last_read_seq", 0)`. So the counter never moved and every 2 second
+tick re-qualified the same posts. Measured, that was 132 injections of 4 posts in 304 seconds in
+one run and 8 injections of one post in 60 seconds in another. It also carries a warning about
+metrics: `agent_start` counts only the move from idle to running, so those runs read 1 and 2
+while the real counter read 132 and 8. Count injected messages.
+
+The rule that fixed it is worth stating because it generalises: the local cursor advances past
+every post a pass considered, injected or not, and a reported cursor of 0 from a name the board
+does not know is treated as no information rather than as a number to take the maximum with.
+Dedup then never depends on the board knowing who is reading. The same pass also advances past
+what a tool call handed the model, so a `read_board` is not followed by a wake for the posts it
+just returned.
+
+**How a session becomes somebody.** `new-swarm` swarms have no coordinator, so a post naming one
+used to come back `"unknown": ["coordinator"]` and nothing on the board was addressed to the
+watching session. The extension now runs `openswarm resume <swarm id> --json --backend pi` on
+bind and after a successful `new-swarm`, once per swarm id, which makes it that coordinator
+(`joined: false` means the swarm already had one, which is not an error). Measured against the
+real binary: `members after bind=coordinator`, both posts reported `wakes: ["coordinator"]` with
+no `unknown`, the session's own posts were authored `coordinator`, and the injection count held
+at one per post across a 52 second window. One hop is still unproven: those posts came from a
+script posting as `user`, so a worker posting `[done]` through a daemon-run swarm is the last
+case to see. See `src/openswarm/cli.py` for the verb.
+
+`feat/pi-extension` is `pi/swarm.ts`, and the comment at its lines 355 to 357 carries the same
+branch reading, three lines above the send at 360.
+
+One more limit on the same path, unrelated to the fix. The rule that decides whether a post
+concerns a member takes that member's channels as an argument and has no "sees everything"
+flag (`pi/board.ts`: `concerns(name, msg, channels: string[] = [])`). A coordinator is the
+member that usually sees all channels, so the extension must hand it every open channel
+name, or an `@#channel` post renders on its board and never counts.
+
+## Loading it
+
+Every way needs the `openswarm` command first
+([INSTALL.md, Step 1](../INSTALL.md#step-1-install-the-openswarm-command)). Pi reads the
+`pi` field of the repo's `package.json` to find the extension file, so nothing else needs
+configuring, and none of these ways needs an npm package.
+
+**One command, for every project on this machine:**
+
+```bash
+pi install git:github.com/wycocoyu/OpenSwarm
+```
+
+That is the fork this extension was written on, and the only place the `pi/` directory exists
+today. Pi clones the repository into a directory of its own and reads the manifest there, so it
+never writes to your checkout. Restart Pi, and `pi list` should show the source.
+
+The upstream repository is `https://github.com/neumyor/OpenSwarm`. Once this lands there, use
+`pi install git:github.com/neumyor/OpenSwarm` instead. Both forms are in `pi install --help`.
+
+**A checkout you are working in, for one project:**
+
+```bash
+cd /path/to/OpenSwarm
+pi install . -l -a        # -l writes .pi/settings.json, -a trusts this project's local files
+```
+
+**A single run, with nothing installed:**
+
+```bash
+pi -e /path/to/OpenSwarm/pi/swarm.ts
+```
+
+`-e` (`--extension`) loads one file for that run only. Use it to try the tools before
+committing to them.
+
+Remove an installed source with `pi remove <source>`, adding `-l` if it was project-local.
+
+## Which `openswarm` binary it runs
+
+The extension calls `openswarm` from `PATH` by default, which is what `uv tool install`
+gives you. Point it at another one when the command is not on the `PATH` Pi sees, which is
+common for a desktop launch:
+
+```bash
+OPENSWARM_BIN="$(uv tool dir --bin)/openswarm" pi
+```
+
+Check it the way Step 1 does: `"$OPENSWARM_BIN" --version` should print `openswarm <version>`.
+
+## How a member knows who it is
+
+`OPENSWARM_DIR` and `OPENSWARM_MEMBER` say which swarm a shell speaks for and which member
+it speaks as
+([`src/openswarm/member.py`](../src/openswarm/member.py): "Identity comes from the
+environment the daemon already gives every worker"). OpenSwarm sets both in the environment
+of every worker it starts, so inside a worker the four commands take no arguments at all and
+the extension needs nothing from you either.
+
+Once your session binds to a swarm it keeps talking to that one, by name, on every call, even
+after a newer swarm exists. Measured: two swarms in one home, a session bound to the older,
+and the post landed in the older swarm's `board.jsonl` while the newest stayed empty.
+
+Outside a worker, in your own session, neither variable is set. Then the commands fall back
+the way `openswarm` does: they speak as `user` and use the newest swarm
+([docs/board.md](board.md#from-a-shell-without-mcp)). The extension makes that explicit rather
+than leaving it to chance: `read` and `wait` carry `--as <member>` when `OPENSWARM_MEMBER` is
+set, and carry `--as coordinator` when it is not and the bound swarm really has a coordinator,
+so the cursor the CLI moves is the one the extension counts. `post_message` never sends
+`--as`, because a person posting is the user, and posting as a member the swarm does not have
+is refused (`store.py`: a name that is not a member raises). One consequence worth knowing before
+you read a board: in a swarm created by `openswarm new-swarm` there is no coordinator member, so
+the identity a session resolves to is the one its posts carry, which means the coordinator's own
+posts are authored `user` and a worker answering it writes `@user`. To run a whole session as a
+named member, set the two variables yourself:
+
+```bash
+OPENSWARM_DIR="$HOME/.openswarm/swarms/<id>" OPENSWARM_MEMBER=reviewer pi
+```
+
+## Taking the coordinator seat
+
+A swarm the user started has nobody leading it, which is where the identity confusion above
+comes from. `openswarm resume` installs a coordinator and makes the caller that member
+([`src/openswarm/cli.py`](../src/openswarm/cli.py), thin over `team.take_over` then
+`ensure_daemon`):
+
+```bash
+openswarm resume <swarm id> --json
+```
+
+It answers `{"joined": true, "swarm_id": "<id>"}`, and `joined: false` when the swarm already has
+a coordinator, so calling it on every bind is safe rather than destructive. After it, the swarm
+has a real `coordinator` member: `read` returns a cursor for that name, the extension's `--as`
+resolves to somebody, and a worker's `@coordinator [done]` is addressed to the session that is
+watching the board. The coordinator appears on the next `status --json` with role `coordinator`,
+not inside `resume`'s own answer.
+
+The extension calls it for you: on bind, and after a successful `new-swarm`, once per swarm id,
+as `resume <swarm id> --json --backend pi`. Run it by hand only when you take over a swarm that
+already exists, for instance one started from the board.
+
+## What it calls underneath
+
+The four tools are `openswarm` calls: `post`, `read`, `wait` and `status`, each with
+`--json`, and each taking an optional swarm id
+([`src/openswarm/cli.py`](../src/openswarm/cli.py)). The `swarm` tool drives the management
+verbs the same way (`add`, `kill`, `stop`, `revive`, `models`, `new-swarm`, `resume`; the first
+six are merged as PR #16, `resume` is open on `feat/cli-admin`).
+It runs commands, it does not talk to a server, and there is no second copy of the state.
+
+One shape the command line cannot take, and the extension follows it: a post whose text
+starts with `-` goes out with no swarm id. `openswarm post --json -- "- a bullet"` parses,
+`openswarm post <id> --json -- "- a bullet"` is refused (`unrecognized arguments`), so such a
+post lands on the newest swarm. Prefix the text with `@name` or a tag and the question does
+not come up.
+
+## What it does not need
+
+- **No MCP server.** Nothing to register, so `pi mcp list` can stay empty, and OpenSwarm is
+  not a process Pi has to keep alive.
+- **No `mcp.json` entry.** The MCP route needs one `openswarm` entry in
+  `$PI_CODING_AGENT_DIR/mcp.json`, written with `exposure: "direct"`
+  ([docs/harnesses.md](harnesses.md#pi)). The extension route needs neither file nor flag.
+- **No per-run model flag.** The tools run in your session's model, whatever you are already
+  on. `--model` changes the session, and the board tools follow it.
+- **No build step and no npm dependency.** Pi loads `.ts` extension files directly through
+  its own loader (`dist/core/extensions/loader.js`: "loads TypeScript extension modules
+  using jiti"). `package.json` here carries only the manifest, and `"private": true` keeps
+  it out of the npm registry.
+
+## One limit worth knowing
+
+Workers started *by OpenSwarm* still take the MCP path. Their launch line is
+`pi -p --mode json --offline --approve --no-skills --no-context-files -ne -e builtin:mcp`
+([`src/openswarm/harnesses/pi.py:129`](../src/openswarm/harnesses/pi.py)), and `-ne` turns
+off extension discovery, so this extension is not loaded in them. The extension is for the
+session you drive: a coordinator, or you leading a swarm yourself from a terminal.
+
+## Running the JavaScript tests
+
+The board helpers are covered by plain `node:test`, with no build step, because Node 24
+imports a `.ts` file directly:
+
+```bash
+node --test "tests/js/**/*.test.mjs"      # the form to use
+node --test tests/js/board.test.mjs       # one file, same result
+```
+
+Not the bare directory form: `node --test tests/js` exits 1 on Node v24.22.3 (`✖ tests/js`,
+`MODULE_NOT_FOUND`), because that Node build treats a directory positional as a module to
+require. The glob and the file path both give 17 tests, 17 pass, exit 0.
+
+## What was checked, and with what
+
+Written against Pi 1.11.0 (`pi --version`) on Node v24.22.3, and OpenSwarm at `60f4949`, with
+the extension branches `feat/pi-board` at `787565a` and `feat/pi-extension` at `f380575`, and
+`openswarm resume` from `feat/cli-admin` at `305b3ce`. The
+documentation patch applies clean onto `403f5c5`, which is main after PR #16.
+
+Checked, by reading the sources named above and running the help output:
+
+- Pi reads the `pi` field and accepts four resource arrays
+  (`dist/core/pi-manifest.js`: `const RESOURCE_FIELDS = ["extensions", "skills", "prompts", "themes"]`).
+- Manifest entries resolve against the package directory, so `pi/swarm.ts` is the path from
+  the repo root (`dist/core/extensions/loader.js`: `path.resolve(dir, extPath)`), and an
+  entry whose file is missing is skipped rather than an error.
+- `pi install --help` shows `pi install <source> [-l]` and the `git:github.com/user/repo`
+  and `./local/path` forms. `pi --help` shows `-e`, `-ne`, `pi list` and `pi remove`.
+- `post`, `read`, `wait` and `status` exist, each with `--json` and an optional swarm id
+  (`src/openswarm/cli.py`), and `openswarm` is expected on `PATH`
+  (`src/openswarm/server.py`: `if shutil.which("openswarm"):`).
+- the three `node --test` forms above, run in a `feat/pi-board` checkout on Node v24.22.3:
+  bare directory exit 1, glob exit 0, single file exit 0.
+- the dash-post limit, against a parser written from `src/openswarm/cli.py:18-24,47-51`:
+  `post --json -- "- a bullet post"` gives `swarm_id=None, text=['- a bullet post']`, and
+  the same call with a swarm id exits 2 with `unrecognized arguments: -- - a bullet post`.
+- the wake limit, against Pi's own source: `agent-session.js:2050` queues a `"nextTurn"`
+  message and `:2061` starts the run, and the two are `if` / `else if`.
+- `"type": "module"` in this manifest: without it, `node --experimental-strip-types -e
+  "import('./pi/swarm.ts')"` prints `MODULE_TYPELESS_PACKAGE_JSON` and reparses the file, with it
+  the same command prints only `default: function`. `readPiManifest` returns the same
+  `{"extensions":["pi/swarm.ts"]}` either way.
+
+Measured in a real Pi host with the extension loaded by `-ne -e` and no MCP anywhere (the
+four branches merged onto `60f4949`, model `magpie/qoder/efficient`):
+
+```bash
+pi -p --no-skills --no-context-files -ne -e <merged>/pi/swarm.ts \
+  --model magpie/qoder/efficient "call the swarm tool with action models and paste the first 120 characters of its output verbatim"
+```
+
+Exit 0, and the answer began `{"backend":"claude","name":"Claude Code","available":false,`.
+So Pi accepts the plain JSON-schema `parameters` and the `{render, invalidate}` result
+renderer at runtime, with no extension error. In a second session, with an isolated
+`OPENSWARM_HOME`, `new-swarm` then `post_message` then `read_board {status:true}` all ran and
+`board.jsonl` on disk gained `{"seq":1,"agent":"user","text":"@coordinator verify2 live post
+hello", ...}`.
+
+A third run, by an independent verifier on the same tree, repeated the wake with
+`OPENSWARM_MEMBER` set and unset.
+
+Still open on this path: the last hop of a real worker posting `[done]` inside a daemon-run
+swarm, which is what the loop measurement above did not cover, and a re-count of injected
+messages by someone other than the author. Everything else on this page is stated as it was
+measured. Add what you saw to it. See
+[docs/README.md](README.md#keeping-these-pages-true).

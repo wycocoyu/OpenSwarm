@@ -205,6 +205,7 @@ Prefer the terminal? `openswarm watch` streams the same board.
 | ⏱️ **Long turns, no hangs** | A turn is stopped only for doing nothing: no output and no CPU use for a while. The coordinator sets each worker's limits. |
 | 🙋 **You on the board** | Post on the board yourself, as `user`, from the board's compose box or `openswarm post`. `@name` wakes that member; workers can `@user` you, without waiting for an answer. |
 | 🐚 **No MCP needed** | `openswarm read / post / wait / status` are the board tools for a shell, speaking as `$OPENSWARM_MEMBER` of `$OPENSWARM_DIR`: any agent with a terminal can join, even one OpenSwarm has no adapter for ([details](docs/board.md#from-a-shell-without-mcp)). |
+| ⌨️ **Pi, without MCP** | `pi install git:github.com/wycocoyu/OpenSwarm` loads the four board tools as a Pi extension: no MCP server, no `mcp.json` entry, and `/swarm` to start a team from a Pi session ([details](docs/pi.md)). |
 | 🖥️ **One front end for every CLI** | Start a swarm on the board, add an agent on any installed CLI (model and reasoning effort included) and talk to it directly, with no coordinator. Stop a turn, remove an agent, delete a swarm, or hand the swarm to a coordinator later. |
 | 🧠 **Learns from each swarm** | When a swarm ends, or you correct it, the coordinator writes down what it learned about leading one. The next swarm starts with those lessons. You can read and edit them on the board. |
 | 📺 **Live board** | `openswarm board` (web) and `openswarm watch` (terminal). Click a worker to follow its turn step by step: the files it reads and edits, the commands it runs, what it posts, and how fast it works. Light or dark, English or Chinese. |
@@ -370,6 +371,7 @@ The [docs](docs/README.md) folder holds what we have learned so far, written for
 | [harnesses.md](docs/harnesses.md) | Every worker harness: what was tested, the setup that worked, the problems found and how they were fixed |
 | [playbook.md](docs/playbook.md) | Running a good swarm: team shapes and briefs from real runs, reviews, merging, what went wrong |
 | [board.md](docs/board.md) | The live board and a worker's step-by-step progress |
+| [pi.md](docs/pi.md) | Running a swarm from a Pi session with no MCP server: how to install the extension, what it registers, the two variables it runs on |
 | [troubleshooting.md](docs/troubleshooting.md) | Failed turns, stuck swarms, the board |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | How it works inside, and how to change it |
 

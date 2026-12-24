@@ -172,6 +172,55 @@ Antigravity workers: OpenSwarm starts each worker's `agy` with the worker's iden
 its environment, and the server inherits it. (If the entry is missing when the first
 Antigravity worker starts, OpenSwarm adds it.)
 
+### Pi
+
+Pi has two routes, and you do not need this step for the second one. The board tools are
+also a Pi extension in this repository (`pi/swarm.ts`): it registers the four tools and runs
+each one as an `openswarm` command in the shell, with no server and no `mcp.json` entry.
+Prefer it when the user leads a swarm from a Pi session. Keep the MCP route for Pi *workers*:
+OpenSwarm starts them with `-ne -e builtin:mcp`, so they do not load extensions. Either way
+there is no `pi mcp add` to run: Pi reads one file, `$PI_CODING_AGENT_DIR/mcp.json`, and
+OpenSwarm writes the `openswarm` entry there itself when the first Pi worker starts.
+
+Register the extension:
+
+```bash
+pi install git:github.com/wycocoyu/OpenSwarm
+```
+
+Use the fork while `pi/` exists only there. Once this lands upstream the same command on
+`git:github.com/neumyor/OpenSwarm` is the one to use.
+
+Or, from a checkout the user works in, for that project only:
+
+```bash
+cd <repo>
+pi install . -l -a
+```
+
+If `openswarm` is not on the `PATH` Pi sees (a desktop launch often has a short one), tell the
+user to start Pi with `OPENSWARM_BIN="<OPENSWARM>"` so the extension calls that path.
+
+Check with `pi list`: the source should be listed. Then restart Pi, and `/swarm` should be a
+command and `swarm`, `post_message`, `read_board` and `swarm_wait` should be tools. To try one
+run with nothing installed: `pi -e <repo>/pi/swarm.ts`. To take it back off:
+`pi remove git:github.com/wycocoyu/OpenSwarm`, with `-l` if it was installed project-locally.
+
+If the user will lead a swarm that the board or `new-swarm` started, give the session a real
+identity first, because such a swarm has no coordinator member:
+
+```bash
+openswarm resume <swarm_id> --json
+```
+
+It returns `{"joined": true, "swarm_id": "<id>"}`, or `joined: false` when the swarm already has
+a coordinator, which makes it safe to run on every bind. After it, `read` and `wait` have a
+cursor to move and a worker's `@coordinator [done]` reaches this session. Mention it only when
+the user is the one driving, and see [docs/pi.md](docs/pi.md) before promising them the idle
+wake, which is not settled yet.
+
+Details, and what was measured against which version: [docs/pi.md](docs/pi.md).
+
 ### Gemini CLI
 
 Add this to `mcpServers` in `~/.gemini/settings.json`. Create the key if it is
