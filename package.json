@@ -1,0 +1,9 @@
+{
+  "name": "openswarm-pi",
+  "private": true,
+  "type": "module",
+  "description": "OpenSwarm board tools for Pi, loaded as an extension instead of an MCP server.",
+  "pi": {
+    "extensions": ["pi/swarm.ts"]
+  }
+}
