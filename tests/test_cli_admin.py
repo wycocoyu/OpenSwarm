@@ -34,6 +34,11 @@ def user_led():
     return Swarm.create("cli admin", os.getcwd(), coordinator_backend=None)
 
 
+def coordinator_led():
+    """A swarm with a coordinator, as an agent that starts one through its own tools has."""
+    return Swarm.create("cli admin", os.getcwd(), coordinator_backend="claude")
+
+
 def test_add_then_status_shows_the_worker(env, capsys):
     swarm = user_led()
     cli.main(["add", swarm.id, "--backend", "claude", "--name", "w", "--brief", "do the thing"])
@@ -105,3 +110,50 @@ def test_resume_reattaches_user_parented_workers(env, capsys):
     cli.main(["resume", swarm.id, "--backend", "claude"])
     capsys.readouterr()
     assert swarm.read_state()["members"]["w"]["parent"] == "", "the coordinator now owns the roster"
+
+
+def test_add_authors_as_the_coordinator_when_one_exists(env, capsys):
+    swarm = coordinator_led()
+    cli.main(["add", swarm.id, "--backend", "claude", "--name", "w", "--brief", "do the thing"])
+    brief = swarm.messages(0)[-1]
+    capsys.readouterr()
+    assert brief["agent"] == "coordinator", "a brief the user posts wakes no one back"
+    assert brief["text"] == "@w do the thing", "an authored brief needs no fyi for its own author"
+    assert swarm.read_state()["members"]["w"]["parent"] == "coordinator"
+
+
+def test_add_to_a_user_led_swarm_is_still_the_user(env):
+    swarm = user_led()
+    cli.main(["add", swarm.id, "--backend", "claude", "--name", "w", "--brief", "do the thing"])
+    assert swarm.messages(0)[-1]["agent"] == "user"
+    assert swarm.read_state()["members"]["w"]["parent"] == "user"
+
+
+def test_add_as_overrides_the_default_and_a_stranger_is_refused(env, capsys):
+    swarm = coordinator_led()
+    cli.main(["add", swarm.id, "--backend", "claude", "--name", "w", "--brief", "go"])
+    cli.main(["add", swarm.id, "--backend", "claude", "--name", "helper", "--brief", "help", "--as", "w"])
+    assert swarm.messages(0)[-1]["agent"] == "w"
+    assert swarm.read_state()["members"]["helper"]["parent"] == "w", "--as wins over the default"
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main(["add", swarm.id, "--backend", "claude", "--name", "x", "--as", "nobody"])
+    message = str(excinfo.value)
+    assert "nobody" in message and "coordinator, helper, w" in message, message
+    assert "x" not in swarm.read_state()["members"], "a refused add leaves no member behind"
+
+
+def test_add_json_reports_the_author_used(env, capsys):
+    swarm = coordinator_led()
+    cli.main(["add", swarm.id, "--backend", "claude", "--name", "w", "--brief", "go", "--json"])
+    assert json.loads(capsys.readouterr().out)["author"] == "coordinator"
+    cli.main(["add", swarm.id, "--backend", "claude", "--name", "aside", "--as", "user", "--json"])
+    assert json.loads(capsys.readouterr().out)["author"] == "user", "--as user keeps the old authorship"
+
+
+def test_add_new_leaves_the_swarm_leaderless(env, capsys, tmp_path):
+    cli.main(["add", "--new", "--title", "Solo", "--backend", "claude", "--cwd", str(tmp_path),
+              "--name", "w", "--brief", "go", "--json"])
+    out = json.loads(capsys.readouterr().out)
+    assert out["author"] == "user", "a swarm the user starts has no coordinator to speak as"
+    state = Swarm.find(Swarm.list_all()[0]["id"]).read_state()
+    assert "coordinator" not in state["members"] and state["members"]["w"]["parent"] == "user"
