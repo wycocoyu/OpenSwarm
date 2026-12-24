@@ -424,7 +424,9 @@ export default function openswarm(pi: ExtensionAPI): void {
       "`stop`: end a member's current turn only.\n" +
       "`revive`: bring back an ended member (`all`: every ended one).\n" +
       "`models`: the backends and models a worker can run on.\n" +
-      "`new-swarm`: start a swarm in a folder (`title`, `folder`) and bind to it.",
+      "`new-swarm`: start a swarm in a folder (`title`, `folder`) and bind to it.\n" +
+      "Not offered here: `model`, `limits`, `title`, `channel`, `list`, `guide` and `lessons` " +
+      "(issue #25 tracks them). Reach them with the `openswarm` command line instead.",
     promptSnippet: "Add, stop, end, revive or list swarm members; start a new swarm.",
     parameters: {
       type: "object",
