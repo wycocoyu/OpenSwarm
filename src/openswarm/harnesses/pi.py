@@ -14,9 +14,9 @@ What is special about pi, and handled here:
   caller-chosen: ``--session-id <id>`` opens that session, creating it if it is missing,
   which is how a worker keeps one conversation across turns without reading the id back.
 - Nothing stops a tool from asking: headless pi runs the tools it was given and grants
-  project-local files with ``--approve``. Safe mode therefore limits the *tools*
-  (``--tools``), and there is no sandbox to put commands in; ``OPENSWARM_PI_TOOLS`` adds
-  names back when a worker genuinely needs them.
+  project-local files with ``--approve``. There is no sandbox to put commands in, so safe mode
+  takes tools *away* with ``--exclude-tools``: an allowlist (``--tools``) would silently drop
+  the board tools along with the built-ins.
 """
 
 from __future__ import annotations
@@ -134,6 +134,8 @@ class PiBackend(Backend):
             argv += ["--exclude-tools", "bash,powershell"]
         # pi names its own session: --session-id opens it and creates it when missing, so a
         # retried first turn lands back in the same conversation instead of starting a new one.
+        if member.get("fork_session") and not member.get("session_ready"):
+            argv += ["--fork", member["fork_session"]]  # warm start from another session's context
         argv += ["--session-id", member.get("session") or str(uuid.uuid4())]
         if member.get("model"):
             argv += ["--model", member["model"]]
