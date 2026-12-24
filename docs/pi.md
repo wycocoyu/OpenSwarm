@@ -74,8 +74,9 @@ at one per post across a 52 second window. The loop run closed the last hop: a r
 `[done]` from a daemon-started Pi worker reached the session, and a bound session sitting idle
 injected nothing over 12 seconds. See `src/openswarm/cli.py` for the verb.
 
-`feat/pi-extension` is `pi/swarm.ts`, and the comment at its lines 355 to 357 carries the same
-branch reading, three lines above the send at 360.
+`feat/pi-extension` is `pi/swarm.ts`, and the comment above the `followUp` send in `tick()`
+carries the same branch reading. It names no line numbers on purpose: that file is rebased on
+every merge, and the reason it documents lives in Pi's own `agent-session.js`, which is stable.
 
 One more limit on the same path, unrelated to the fix. The rule that decides whether a post
 concerns a member takes that member's channels as an argument and has no "sees everything"
@@ -257,7 +258,7 @@ Checked, by reading the sources named above and running the help output:
   (`src/openswarm/server.py`: `if shutil.which("openswarm"):`).
 - the three `node --test` forms above, run in a `feat/pi-board` checkout on Node v24.22.3:
   bare directory exit 1, glob exit 0, single file exit 0.
-- the dash-post limit, against a parser written from `src/openswarm/cli.py:18-24,47-51`:
+- the dash-post limit, against a parser written from `src/openswarm/cli.py:21-24,52-55`:
   `post --json -- "- a bullet post"` gives `swarm_id=None, text=['- a bullet post']`, and
   the same call with a swarm id exits 2 with `unrecognized arguments: -- - a bullet post`.
 - the wake limit, against Pi's own source: `agent-session.js:2050` queues a `"nextTurn"`
