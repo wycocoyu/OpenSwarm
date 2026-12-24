@@ -84,3 +84,24 @@ def test_json_verbs_all_parse(env, capsys):
                  ["kill", swarm.id, "--name", "all", "--json"]):
         cli.main(argv)
         assert isinstance(json.loads(capsys.readouterr().out), dict), argv
+
+
+def test_resume_installs_a_coordinator_identity(env, capsys):
+    swarm = user_led()
+    assert "coordinator" not in swarm.read_state()["members"]
+    cli.main(["resume", swarm.id, "--backend", "claude", "--json"])
+    out = json.loads(capsys.readouterr().out)
+    assert out["joined"] is True and out["swarm_id"] == swarm.id
+    assert swarm.read_state()["members"]["coordinator"]["role"] == "coordinator"
+    cli.main(["resume", swarm.id, "--json"])  # already led: reports it, does not error
+    assert json.loads(capsys.readouterr().out)["joined"] is False
+
+
+def test_resume_reattaches_user_parented_workers(env, capsys):
+    swarm = user_led()
+    cli.main(["add", swarm.id, "--backend", "claude", "--name", "w", "--brief", "report to me"])
+    capsys.readouterr()
+    assert swarm.read_state()["members"]["w"]["parent"] == "user"
+    cli.main(["resume", swarm.id, "--backend", "claude"])
+    capsys.readouterr()
+    assert swarm.read_state()["members"]["w"]["parent"] == "", "the coordinator now owns the roster"
