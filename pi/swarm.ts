@@ -356,7 +356,7 @@ export default function openswarm(pi: ExtensionAPI): void {
   /**
    * Make this session the swarm's coordinator, so its posts are authored by a member that exists
    * and a worker's `@coordinator [done]` reaches it. A swarm `new-swarm` creates has no
-   * coordinator (`user.py:64` passes `coordinator_backend=None`), and `resume` is the CLI over
+   * coordinator (`user.create` passes `coordinator_backend=None`), and `resume` is the CLI over
    * `team.take_over`. A launched worker already carries `$OPENSWARM_MEMBER`, so it is left alone.
    */
   let claimed = "";

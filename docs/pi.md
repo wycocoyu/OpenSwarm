@@ -48,7 +48,7 @@ which is the next block.
 
 **Why it once flooded, and what stopped it.** The first version counted what the board knew. Its line was
 `delivered = Math.max(delivered, you_have_read ?? newest)`, and in a swarm the user created
-`you_have_read` is 0 forever: `user.py:64` builds such a swarm with `coordinator_backend=None`,
+`you_have_read` is 0 forever: `user.create` builds such a swarm with `coordinator_backend=None`,
 `store.py:157` writes a read cursor only `if member is not None`, and `member.py:79` reads it
 back as `.get(name, {}).get("last_read_seq", 0)`. So the counter never moved and every 2 second
 tick re-qualified the same posts. Measured, that was 132 injections of 4 posts in 304 seconds in
