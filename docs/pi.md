@@ -16,7 +16,7 @@ The extension is the second way. To install it, follow
 | **`/swarm <one line task>`** | a Pi command: it starts a swarm for the folder you are in, then prints the swarm id, the roster line, and the exact `openswarm watch <id>` and `openswarm board <id>` commands to follow it from a terminal. |
 | **Four tools** | `swarm`, `post_message`, `read_board`, `swarm_wait`. Same names, same @mention wake rules, so a brief written for an MCP coordinator works here unchanged. |
 | **Readable results** | a board post renders as one line (`#12 [w] → @coordinator tests green`) and a status result as a roster line, instead of a block of JSON in your transcript. The roster line takes either shape of members: the `state.json` map, or the list `openswarm status --json` returns. |
-| **Woken while idle** | while the session is bound to a swarm the extension reads the board's tail every 2 seconds, and a post that names that member starts a turn, so a coordinator that has already answered you hears about a finished worker without anyone typing. Measured on a real `pi --mode rpc` session with no MCP: two posts, 20 seconds apart, two injections, one per post, `extension_error` 0. |
+| **Woken while idle** | while the session is bound to a swarm the extension reads the board's tail every 2 seconds, and a post that names that member starts a turn, so a coordinator that has already answered you hears about a finished worker without anyone typing. Measured three times on a real `pi --mode rpc` session with no MCP: one injection per concerning post, zero re-injections over 12 idle seconds, and a worker's `[done]` arriving through a daemon-run swarm. |
 
 The last row is the reason this is an extension and not only an MCP server. An MCP tool can
 resume an agent only while that agent is sitting inside a tool call. An extension runs inside
@@ -41,15 +41,10 @@ stream is deferred, at `:2068`, because "appending now would put the message bet
 tool call and its result, which providers that validate message order reject on replay" (`:2069`).
 A board post should not change a turn that is already under way, so it queues.
 
-**The measurements so far.** Three single-shot runs, each of `pi --mode rpc -ne -e
-<merged>/pi/swarm.ts --model magpie/qoder/efficient` with one outside post and no stdin, all of
-them starting a turn while the session sat idle:
-
-- the author's, on a merged tree at `316cb28`: `wake=true agent_start 1->2` after 15.1s, exit 0,
-  and the event that arrived was the rendered line `#1 [user] → @coordinator ...`
-- the coordinator's, on a tree built from `403f5c5`: turns `3->5` after 16.1s
-- an independent verifier's, same sha: `agent_start 1->2` between 0.1 and 2s after the post, the
-  injected marker reached the model, and it repeated with `OPENSWARM_MEMBER` both set and unset
+**How it got here.** Three single-shot runs of `pi --mode rpc -ne -e <merged>/pi/swarm.ts
+--model magpie/qoder/efficient`, one outside post, no stdin, a session sitting idle, each started
+a turn between 0.1 and 16 seconds after the post. What none of them could show was repetition,
+which is the next block.
 
 **Why it once flooded, and what stopped it.** The first version counted what the board knew. Its line was
 `delivered = Math.max(delivered, you_have_read ?? newest)`, and in a swarm the user created
@@ -75,9 +70,9 @@ bind and after a successful `new-swarm`, once per swarm id, which makes it that 
 (`joined: false` means the swarm already had one, which is not an error). Measured against the
 real binary: `members after bind=coordinator`, both posts reported `wakes: ["coordinator"]` with
 no `unknown`, the session's own posts were authored `coordinator`, and the injection count held
-at one per post across a 52 second window. One hop is still unproven: those posts came from a
-script posting as `user`, so a worker posting `[done]` through a daemon-run swarm is the last
-case to see. See `src/openswarm/cli.py` for the verb.
+at one per post across a 52 second window. The loop run closed the last hop: a real
+`[done]` from a daemon-started Pi worker reached the session, and a bound session sitting idle
+injected nothing over 12 seconds. See `src/openswarm/cli.py` for the verb.
 
 `feat/pi-extension` is `pi/swarm.ts`, and the comment at its lines 355 to 357 carries the same
 branch reading, three lines above the send at 360.
@@ -290,8 +285,17 @@ hello", ...}`.
 A third run, by an independent verifier on the same tree, repeated the wake with
 `OPENSWARM_MEMBER` set and unset.
 
-Still open on this path: the last hop of a real worker posting `[done]` inside a daemon-run
-swarm, which is what the loop measurement above did not cover, and a re-count of injected
-messages by someone other than the author. Everything else on this page is stated as it was
-measured. Add what you saw to it. See
+Three runs stand behind the wake, and they agree in both directions:
+
+- the author's, two posts 20 seconds apart, two injections, `extension_error` 0
+- an independent verifier's, same conditions that had produced 8 injections from one post before
+  the fix: 1 injection, `agent_start` 1 to 2, `turn_start` 9, and the swarm's own post #1 was
+  `resume`'s note that a coordinator now leads it
+- a full loop with a real daemon-started Pi worker, which is the case neither of the above could
+  reach: the worker's `[done]` posts arrived, idle drift was 0 injections across 12 seconds with
+  no new posts, and the ratio over 5 board posts came out at 0.80 injections per post
+
+What that leaves genuinely untested is only what no run here covered: a swarm with channels, where
+a member follows several of them, and a session bound to a swarm that is not the newest across a
+long multi-worker run. Add what you saw to this page. See
 [docs/README.md](README.md#keeping-these-pages-true).
