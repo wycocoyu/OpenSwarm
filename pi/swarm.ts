@@ -15,7 +15,7 @@ import { execFile } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ToolLoadout, ToolLoadoutChanges } from "@earendil-works/pi-coding-agent";
 import {
   OPENSWARM_BIN,
   cliCommand,
@@ -256,6 +256,28 @@ function lines(result: Renderable, theme: Themeish, fallback: string[]): string[
   return fallback;
 }
 
+/** Pi names a server's tools `mcp__<server>__<tool>` (dist/core/mcp-servers.js:38). */
+const MCP_BOARD_PREFIX = "mcp__openswarm__";
+
+/**
+ * Offer the board once per session.
+ *
+ * A Pi session can hold these four tools and the same four through pi's `mcp.json` entry, and
+ * the model then takes the MCP route (measured 8 calls there, 0 here). An MCP tool returns only
+ * while the turn is still open, so a coordinator that picks it waits inside a tool call instead
+ * of ending its turn and being woken by the watcher below.
+ *
+ * `prepareLoadout` is the first point the session's tools are readable: the tool list throws
+ * while extensions load (loader.js:112 "Extension runtime not initialized"), and a server's
+ * tools arrive when it connects, after this file has run. Hiding a declaration leaves the tool
+ * registered and callable and takes it out of what the model is offered (types.d.ts:478-488),
+ * and it is read again on every turn, so a session that drops its MCP entry gets it back.
+ */
+export function oneSurface(loadout: ToolLoadout): ToolLoadoutChanges | undefined {
+  const duplicates = loadout.registered.map((tool) => tool.name).filter((name) => name.startsWith(MCP_BOARD_PREFIX));
+  return duplicates.length ? { hiddenDeclarations: duplicates } : undefined;
+}
+
 export default function openswarm(pi: ExtensionAPI): void {
   let boundDir = (process.env.OPENSWARM_DIR || "").trim();
   let boundId = boundDir ? String(readState(boundDir).id || "").trim() : "";
@@ -420,6 +442,7 @@ export default function openswarm(pi: ExtensionAPI): void {
       required: ["action"],
       additionalProperties: false,
     },
+    prepareLoadout: oneSurface,
     async execute(_toolCallId, raw, signal, _onUpdate, ctx) {
       const p = params(raw);
       const action = p.action || "status";
@@ -473,6 +496,7 @@ export default function openswarm(pi: ExtensionAPI): void {
       required: ["text"],
       additionalProperties: false,
     },
+    prepareLoadout: oneSurface,
     async execute(_toolCallId, raw, signal) {
       const p = params(raw);
       const text = String(p.text || "").trim();
@@ -508,6 +532,7 @@ export default function openswarm(pi: ExtensionAPI): void {
       },
       additionalProperties: false,
     },
+    prepareLoadout: oneSurface,
     async execute(_toolCallId, raw, signal) {
       const p = params(raw);
       return toPi(await board("read", swarmArgs(), { ...asFlag(), since: p.since, limit: p.limit, status: p.status }, CALL_TIMEOUT_MS, signal));
@@ -533,6 +558,7 @@ export default function openswarm(pi: ExtensionAPI): void {
       required: ["since"],
       additionalProperties: false,
     },
+    prepareLoadout: oneSurface,
     executionMode: "sequential",
     async execute(_toolCallId, raw, signal) {
       const p = params(raw);

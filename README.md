@@ -333,6 +333,7 @@ Set these as env vars on the MCP server entry:
 | `OPENSWARM_WAIT_TIMEOUT` | `600` | Longest coordinator wait, in seconds. Lower it for clients that cut tool calls off early. |
 | `OPENSWARM_MODEL_TIMEOUT` | `8` | Seconds to wait for one harness's model list when `models` is asked. Lists are probed at the same time, so the call costs about this much even when a CLI (dsh through `npx`) has to be fetched first; `0` reports no lists |
 | `OPENSWARM_PI_TOOLS` | | More permission rules for Pi workers, comma-separated; `tests` is the test preset |
+| `OPENSWARM_PI_MCP` | | `0`: OpenSwarm never writes the `openswarm` entry into Pi's `$PI_CODING_AGENT_DIR/mcp.json` when a Pi worker starts, so a deletion someone made stays made. An entry already there is left alone either way. A Pi worker without that entry reads and posts the board with the [command line](docs/board.md#from-a-shell-without-mcp) instead, which needs no MCP server and so needs `run` in `OPENSWARM_WORKER_ALLOW` |
 | `OPENSWARM_MAX_PARALLEL` | `8` | Most worker turns that run at the same time. Other woken workers wait for a free slot. |
 | `OPENSWARM_STALL_MINUTES` | `20` | Minutes without output or CPU use before a worker's turn counts as stuck and its boss gets a `[stalled]` post (`0`: never) |
 | `OPENSWARM_STALL_GRACE_MINUTES` | `10` | Minutes after `[stalled]` before the turn is stopped, unless it becomes active or is extended |
