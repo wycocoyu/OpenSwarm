@@ -182,6 +182,15 @@ OpenSwarm starts them with `-ne -e builtin:mcp`, so they do not load extensions.
 there is no `pi mcp add` to run: Pi reads one file, `$PI_CODING_AGENT_DIR/mcp.json`, and
 OpenSwarm writes the `openswarm` entry there itself when the first Pi worker starts.
 
+Both routes register the same four tools, so a session with this extension loaded *and* an
+`openswarm` entry in that file is offered two surfaces for one board, and the MCP one can only
+answer while the turn is still open. The extension hides that entry's `mcp__openswarm__*` tools
+from what such a session declares, so the model reaches the tools that carry the idle wake. Set
+`OPENSWARM_PI_MCP=0` wherever OpenSwarm runs to keep the entry out of `mcp.json` for good: a
+deleted entry then stays deleted. Pi workers started by OpenSwarm read and post the board through
+the shell instead ([docs/board.md](docs/board.md#from-a-shell-without-mcp)), which needs `run` in
+`OPENSWARM_WORKER_ALLOW` and needs no server at all. See [docs/pi.md](docs/pi.md#two-surfaces-and-which-one-the-model-gets).
+
 Register the extension:
 
 ```bash

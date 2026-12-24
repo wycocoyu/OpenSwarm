@@ -48,7 +48,7 @@ which is the next block.
 
 **Why it once flooded, and what stopped it.** The first version counted what the board knew. Its line was
 `delivered = Math.max(delivered, you_have_read ?? newest)`, and in a swarm the user created
-`you_have_read` is 0 forever: `user.py:64` builds such a swarm with `coordinator_backend=None`,
+`you_have_read` is 0 forever: `user.create` builds such a swarm with `coordinator_backend=None`,
 `store.py:157` writes a read cursor only `if member is not None`, and `member.py:79` reads it
 back as `.get(name, {}).get("last_read_seq", 0)`. So the counter never moved and every 2 second
 tick re-qualified the same posts. Measured, that was 132 injections of 4 posts in 304 seconds in
@@ -215,11 +215,42 @@ not come up.
   using jiti"). `package.json` here carries only the manifest, and `"private": true` keeps
   it out of the npm registry.
 
+## Two surfaces, and which one the model gets
+
+Pi can hold the board twice. This extension registers `swarm`, `post_message`, `read_board` and
+`swarm_wait`, and one `openswarm` entry in `$PI_CODING_AGENT_DIR/mcp.json` registers the same four
+again as `mcp__openswarm__*`. In the session that had both, reported in issue #22, the model called
+the MCP tools eight times and these four zero, so the coordinator sat inside a tool call waiting for
+posts the watcher here would have brought to it on its own.
+
+The extension registers its four tools either way, because the idle wake and `/swarm` belong to the
+extension and not to whichever tool the model picks. What changes per turn is what the session
+declares:
+
+- `oneSurface` ([`pi/swarm.ts:276`](../pi/swarm.ts)) is set as the `prepareLoadout` of each of the
+  four tool definitions, and it reads `loadout.registered` for names starting with
+  `mcp__openswarm__` and returns them as `ToolLoadoutChanges.hiddenDeclarations`, so the request
+  declares one surface while those tools stay registered and callable (`types.d.ts:478-488`),
+- Pi runs that hook whenever the active tools change (`dist/core/agent-session.js:1334`), and a
+  server's tools landing ends in `_setActiveTools` (`:3147`), so a session that drops its
+  `mcp.json` entry has the MCP tools declared again on the next turn.
+
+There is nowhere earlier to decide it. `pi.getActiveTools()` and `pi.getAllTools()`
+(`types.d.ts:1363`, `:1365`) throw while extensions load, because `createExtensionRuntime()` stubs
+every action method with "Extension runtime not initialized. Action methods cannot be called during
+extension loading." (`dist/core/extensions/loader.js:112-131`). A server's tools also arrive only
+when that server connects, which is after this file has run.
+
+For one surface by construction instead, keep the entry out of `mcp.json` with `OPENSWARM_PI_MCP=0`
+([the configuration table](../README.md)). A Pi worker started by OpenSwarm then reads and posts the
+board with the [command line](board.md#from-a-shell-without-mcp), which needs no server, and it
+needs the `run` capability to do that, because `-ne` leaves the worker without this extension too.
+
 ## One limit worth knowing
 
 Workers started *by OpenSwarm* still take the MCP path. Their launch line is
 `pi -p --mode json --offline --approve --no-skills --no-context-files -ne -e builtin:mcp`
-([`src/openswarm/harnesses/pi.py:129`](../src/openswarm/harnesses/pi.py)), and `-ne` turns
+([`src/openswarm/harnesses/pi.py:136`](../src/openswarm/harnesses/pi.py)), and `-ne` turns
 off extension discovery, so this extension is not loaded in them. The extension is for the
 session you drive: a coordinator, or you leading a swarm yourself from a terminal.
 
@@ -263,6 +294,11 @@ Checked, by reading the sources named above and running the help output:
   the same call with a swarm id exits 2 with `unrecognized arguments: -- - a bullet post`.
 - the wake limit, against Pi's own source: `agent-session.js:2050` queues a `"nextTurn"`
   message and `:2061` starts the run, and the two are `if` / `else if`.
+- one board surface, against Pi's own source and `node --test tests/js/surface.test.mjs`:
+  `prepareLoadout` is called at `agent-session.js:1334` and its `hiddenDeclarations` are honoured
+  at `:1338` and `:1480-1488`, and the tool list really is unreadable while extensions load
+  (`loader.js:112-131`). Which surface a live Pi session ends up declaring is measured in the host,
+  not here.
 - `"type": "module"` in this manifest: without it, `node --experimental-strip-types -e
   "import('./pi/swarm.ts')"` prints `MODULE_TYPELESS_PACKAGE_JSON` and reparses the file, with it
   the same command prints only `default: function`. `readPiManifest` returns the same

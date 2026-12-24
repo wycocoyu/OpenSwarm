@@ -102,7 +102,14 @@ class PiBackend(Backend):
 
         The entry carries no swarm settings: a coordinator gets the coordinator's tools
         from it, and a worker's pi passes its own environment down to it.
+
+        ``OPENSWARM_PI_MCP=0`` keeps this from writing the file at all, so a person who took
+        the entry out does not get it back on the next worker. It never removes an entry that
+        is already there, gated or not: taking away a line someone put there is not what this
+        function does.
         """
+        if os.environ.get("OPENSWARM_PI_MCP", "").strip() == "0":
+            return
         path = config_path()
         try:
             data = json.loads(path.read_text(encoding="utf-8")) if os.path.exists(path) else {}

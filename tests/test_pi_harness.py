@@ -56,6 +56,46 @@ def test_pi_backend(tmp_path, monkeypatch):
     assert again["openswarm"]["args"] == ["x"] and "other" in again
 
 
+def pi_server_env(tmp_path, monkeypatch):
+    """pi's config file, in a temp agent dir, with no gate and no worker settings inherited."""
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi"))
+    monkeypatch.delenv("OPENSWARM_WORKER_MODE", raising=False)
+    monkeypatch.delenv("OPENSWARM_WORKER_ALLOW", raising=False)
+    monkeypatch.delenv("OPENSWARM_PI_MCP", raising=False)
+    (tmp_path / "pi").mkdir(parents=True, exist_ok=True)
+    return tmp_path / "pi" / "mcp.json"
+
+
+def test_pi_mcp_entry_registered_when_the_gate_is_unset(tmp_path, monkeypatch):
+    config = pi_server_env(tmp_path, monkeypatch)
+    server = {"command": sys.executable, "args": ["-m", "openswarm", "serve"]}
+    PiBackend.ensure_server(server)
+    assert json.loads(config.read_text())["mcpServers"]["openswarm"] == {
+        "command": sys.executable, "args": ["-m", "openswarm", "serve"], "exposure": "direct"}
+
+
+def test_pi_mcp_entry_gate_writes_nothing(tmp_path, monkeypatch):
+    config = pi_server_env(tmp_path, monkeypatch)
+    server = {"command": sys.executable, "args": ["-m", "openswarm", "serve"]}
+    monkeypatch.setenv("OPENSWARM_PI_MCP", "0")
+    PiBackend.ensure_server(server)
+    assert not config.exists()
+    # the way it is really reached: starting a worker must not register the entry either
+    PiBackend().launch({"name": "w", "cwd": str(tmp_path)}, server, tmp_path)
+    assert not config.exists()
+
+
+def test_pi_mcp_entry_gate_leaves_an_existing_entry_alone(tmp_path, monkeypatch):
+    config = pi_server_env(tmp_path, monkeypatch)
+    server = {"command": sys.executable, "args": ["-m", "openswarm", "serve"]}
+    config.write_text(json.dumps({"mcpServers": {"openswarm": {"command": "gone", "args": ["x"]},
+                                                 "other": {"command": "y"}}}))
+    before = config.read_text()
+    monkeypatch.setenv("OPENSWARM_PI_MCP", "0")
+    PiBackend.ensure_server(server)
+    assert config.read_text() == before
+
+
 def test_pi_parse_and_progress():
     good = stream(
         {"type": "session", "version": 3, "id": "sess-9", "cwd": "/w"},

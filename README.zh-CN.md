@@ -288,6 +288,7 @@ OpenSwarm 刻意保持精简：约 2000 行 Python 和一个 HTML 页面，不�
 | `OPENSWARM_WORKER_MODE` | `safe` | `full`：工作者跳过所有权限检查和沙箱，只应在可以随时丢弃的代码副本或容器中使用 |
 | `OPENSWARM_CLAUDE_TOOLS` | | Claude 工作者可以在沙箱外运行的命令：`tests`（常用的测试和构建命令）和 Claude Code 权限规则，用逗号分隔，例如 `Bash(docker:*)` |
 | `OPENSWARM_WAIT_TIMEOUT` | `600` | 协调者单次等待的最长时间（秒）。客户端会提前中断工具调用时，把它调低 |
+| `OPENSWARM_PI_MCP` | | `0`：启动 Pi 工作者时 OpenSwarm 不再把 `openswarm` 条目写进 Pi 的 `$PI_CODING_AGENT_DIR/mcp.json`，所以别人手动删掉的条目会保持删除。已经存在的条目两种情况下都不动。没有该条目的 Pi 工作者改用[命令行](docs/board.md#from-a-shell-without-mcp)读写消息板，这条路不需要 MCP server，因此要在 `OPENSWARM_WORKER_ALLOW` 里允许 `run` |
 | `OPENSWARM_MAX_PARALLEL` | `8` | 同时运行的工作者回合数上限，其余被唤醒的工作者排队等待 |
 | `OPENSWARM_STALL_MINUTES` | `20` | 工作者的一轮多少分钟既没有输出也没有占用 CPU，就算卡住，并向它的上级发 `[stalled]`（`0`：不检查） |
 | `OPENSWARM_STALL_GRACE_MINUTES` | `10` | 发出 `[stalled]` 后再等多少分钟停止这一轮，期间恢复活动或被延长则不停止 |
