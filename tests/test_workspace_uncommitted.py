@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from openswarm import workspace
+from openswarm import prompts, workspace
 
 
 def git(*args: str, cwd: Path) -> str:
@@ -93,6 +93,11 @@ def test_a_nested_repository_stays_behind(tmp_path, repo):
         assert not (work / "vendored").exists(), f"{mode} tried to carry an inner repository"
         assert (work / "untracked.txt").read_text() == "untracked\n", f"{mode} lost the real work"
     assert (repo / "vendored" / ".git").is_dir(), "the author lost its inner repository"
+
+
+def test_the_worker_is_told_its_uncommitted_work_came_along():
+    assert "uncommitted" in prompts.WORKSPACE_NOTE
+    assert "are not in" not in prompts.WORKSPACE_NOTE, "the note still promises a bare HEAD"
 
 
 def test_a_clean_checkout_still_gets_a_plain_workspace(tmp_path):
