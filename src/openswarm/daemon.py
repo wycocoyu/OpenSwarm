@@ -2,8 +2,11 @@
 
 A worker is "parked" whenever no turn of it is running. The daemon watches the
 board and starts a turn when a post concerns a parked worker, so a parked
-worker costs nothing. One daemon runs per swarm (it holds ``daemon.lock``);
-any OpenSwarm process starts it again (``ensure_daemon``) if it has exited.
+worker costs nothing. A turn that ends while a post naming it is still unread
+gets its next turn at once (the park guard), so a correction that lands while
+the worker is running is not left sitting in the park. One daemon runs per
+swarm (it holds ``daemon.lock``); any OpenSwarm process starts it again
+(``ensure_daemon``) if it has exited.
 """
 
 from __future__ import annotations
@@ -21,13 +24,15 @@ from typing import Any
 
 from . import progress, prompts, watchdog
 from .harnesses import BACKENDS, PROMPT_ARG, Backend, TurnResult
-from .store import LIVE_STATES, MAIN, MAX_POST, USER, Swarm, addressed_to, try_lock, wake_trigger
+from .store import (LIVE_STATES, MAIN, MAX_POST, USER, Swarm, about_to_wake, addressed_to, try_lock, visible,
+                    wake_trigger)
 
 POLL_SECONDS = 0.5
 IDLE_EXIT_SECONDS = 15 * 60
 KILL_GRACE_SECONDS = 10
 LAST_REPLY_CHARS = 600  # how much of a silent turn's last reply its boss is shown
 STOPPED_BY_USER = "stopped by the user"
+PARK_WAKE_LIMIT = 3  # turns in a row the park guard grants one member before it must park
 
 
 def _env_int(name: str, default: int) -> int:
@@ -49,6 +54,7 @@ class Turn:
     stop_reason: str = ""
     watch: watchdog.Watch | None = None
     head: int = 0  # the board's head when the turn started
+    wake: int = 0  # the post that started it: up to there the worker was already told to read
     user_channel: str | None = None  # the channel of the user's post this turn answers, if any
 
 
@@ -217,7 +223,7 @@ class Daemon:
         for name, member in state["members"].items():
             if member["role"] != "worker" or member["state"] not in LIVE_STATES:
                 continue
-            if member["state"] == "starting" or member.get("interrupted"):
+            if member["state"] == "starting" or member.get("interrupted") or about_to_wake(member):
                 return True
             board = board if board is not None else self.swarm.messages(0)
             if wake_trigger(name, member, board) is not None:
@@ -260,15 +266,19 @@ class Daemon:
                 if name in self.turns:
                     _terminate(self.turns.pop(name).proc.pid)
                     self.swarm.update_member(name, pid=None)
+                if member.get("park_wake"):
+                    self.swarm.update_member(name, park_wake=None)
                 continue
             if name in self.turns or len(self.turns) >= self.max_parallel:
                 continue
-            if member["state"] != "starting" and not member.get("interrupted"):
+            wake_seq = member.get("park_wake") or 0
+            if not wake_seq and member["state"] != "starting" and not member.get("interrupted"):
                 if messages is None:
                     messages = self.swarm.messages(0)
-                if wake_trigger(name, member, messages) is None:
+                wake_seq = wake_trigger(name, member, messages) or 0
+                if not wake_seq:
                     continue
-            self.start(name, member, state)
+            self.start(name, member, state, wake_seq)
 
     # ---- stuck turns (the watchdog decides) -----------------------------------
 
@@ -340,7 +350,9 @@ class Daemon:
                  if m["agent"] == USER and m["seq"] <= head and addressed_to(name, m["text"], channels)]
         return (asked[-1].get("channel") or MAIN) if asked else None
 
-    def start(self, name: str, member: dict[str, Any], state: dict[str, Any]) -> None:
+    def start(self, name: str, member: dict[str, Any], state: dict[str, Any], wake_seq: int = 0) -> None:
+        """Run a turn for ``name``. ``wake_seq`` is the post that called it (0: its first turn, or a
+        resume), which is how far the park guard may ring it back for on this turn's back."""
         if not member.get("session_ready"):
             # No conversation yet (first turn, or every earlier turn failed): send the brief.
             prompt = self.first_prompt(name, member, state)
@@ -380,7 +392,7 @@ class Daemon:
         except (OSError, RuntimeError, ValueError) as exc:
             with self.swarm.edit() as st:
                 m = st["members"][name]
-                m.update(turns=turn_no, error=str(exc), interrupted=False)
+                m.update(turns=turn_no, error=str(exc), interrupted=False, park_wake=None)
                 if m["state"] != "killed":
                     m["state"] = "waiting"
                 seq = self.swarm.append(st, "openswarm", f"@{_boss(m)} [error] {name} "
@@ -393,12 +405,15 @@ class Daemon:
                 _terminate(proc.pid)
                 return
             user_channel = self.answers_user(name, m, st["head"])
+            guarded = bool(m.get("park_wake"))  # a turn the guard promised, not a fresh call to it
             m.update(state="working", pid=proc.pid, interrupted=False, last_woken_seq=st["head"], stop=False,
-                     turn_started=time.strftime("%H:%M:%S"), **launch.member_updates)
+                     turn_started=time.strftime("%H:%M:%S"), park_wake=None, **launch.member_updates)
+            if not guarded:
+                m["park_wakes"] = 0  # someone else woke it: the guard's budget starts over
             head = st["head"]
         started = time.time()
         self.turns[name] = Turn(proc, out_path, err_path, started, runtime, watch=watchdog.Watch(started), head=head,
-                                user_channel=user_channel)
+                                wake=wake_seq or member.get("last_read_seq", 0), user_channel=user_channel)
         self.last_activity = time.time()
 
     def finish(self, name: str, turn: Turn) -> None:
@@ -456,6 +471,30 @@ class Daemon:
                         + (f"Hint: {hint}\n" if hint else "") + f"Log: {turn.out_path}")
                 seq = self.swarm.append(state, "openswarm", text, channel)
                 member["last_woken_seq"] = seq
+            elif state["head"] > turn.head:
+                self.park_guard(name, member, state, turn)
+
+    def park_guard(self, name: str, member: dict[str, Any], state: dict[str, Any], turn: Turn) -> None:
+        """Hold a finished turn for the post that came after the one it was woken by, passed its read
+        cursor, and that it never answered.
+
+        A turn starts with the board's head in hand, so the wake check writes off every post that was
+        already there whether or not the worker read it, and a second post that landed while the turn
+        ran goes unanswered until somebody mentions it again. Here it is promised the next turn
+        instead. Bounded so a member can never loop against itself: only asked when the board advanced
+        during the turn, only for posts newer than both its read cursor and the one that woke this
+        turn, and at most ``PARK_WAKE_LIMIT`` continuations in a row - a budget the guard spends, and
+        that an ordinary wake or a park with nothing outstanding refills.
+        """
+        if member.get("park_wakes", 0) >= PARK_WAKE_LIMIT:
+            return  # it has been waking itself on this: let it park until someone mentions it
+        channels = member.get("channels", [])
+        for msg in self.swarm.messages(max(member.get("last_read_seq", 0), turn.wake)):
+            if msg["agent"] != name and visible(msg, channels) and addressed_to(name, msg["text"], channels):
+                member["park_wake"] = msg["seq"]
+                member["park_wakes"] = member.get("park_wakes", 0) + 1
+                return
+        member["park_wakes"] = 0
 
 
 def main(swarm_dir: str) -> None:
