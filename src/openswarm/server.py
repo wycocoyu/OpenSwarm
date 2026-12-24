@@ -25,7 +25,7 @@ from mcp.server.fastmcp import FastMCP
 from . import compat, lessons, prompts, team, watchdog
 from .harnesses import BACKENDS, catalog, default_backend, worker_access
 from .daemon import ensure_daemon
-from .store import (LIVE_STATES, MAIN, NAME_RE, WAIT_BEAT, Swarm, addressed_to, channel_of,
+from .store import (LIVE_STATES, MAIN, NAME_RE, WAIT_BEAT, Swarm, about_to_wake, addressed_to, channel_of,
                     check_channel, delivery, unread_for_coordinator, visible, wake_trigger)
 
 WAIT_POLL = 0.5
@@ -298,7 +298,7 @@ def build_server() -> FastMCP:
             board = None
             busy = []
             for name, member in live.items():
-                if member["state"] in ("starting", "working") or member.get("interrupted"):
+                if member["state"] in ("starting", "working") or member.get("interrupted") or about_to_wake(member):
                     busy.append(name)
                 else:
                     board = board if board is not None else swarm.messages(0)
@@ -698,6 +698,8 @@ def build_server() -> FastMCP:
                 row["limits"] = watchdog.effective(m)
                 if m.get("stalled_since"):
                     row["stalled_since"] = m["stalled_since"]
+                if m.get("park_wakes"):
+                    row["park_wakes"] = m["park_wakes"]  # turns the park guard gave it in a row
                 if m["state"] == "working" and m.get("turn_started"):
                     row["turn_started"] = m["turn_started"]
             members.append(row)

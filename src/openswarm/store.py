@@ -373,3 +373,10 @@ def wake_trigger(name: str, member: dict[str, Any], messages: list[dict[str, Any
         if addressed_to(name, msg["text"], channels) or (any_post and visible(msg, channels)):
             return msg["seq"]
     return None
+
+
+def about_to_wake(member: dict[str, Any]) -> bool:
+    """Whether the park guard has already promised this worker its next turn: it is holding a
+    post it never read, so it counts as a working member and the swarm is not idle even before
+    the daemon starts it again."""
+    return bool(member.get("park_wake")) and member.get("state") != "killed"

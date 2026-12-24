@@ -93,7 +93,7 @@ MCP client. The table shows how each piece is rebuilt.
 | A worker is a conversation in the IDE | A worker is a headless CLI session (`claude -p`, `codex exec`, `dsh --profile headless`, `agy --print`) | [`harnesses/`](../src/openswarm/harnesses/), one module per CLI |
 | Wake-up message injected into a parked conversation | A per-swarm daemon resumes the worker's session with a wake-up prompt | [`daemon.py`](../src/openswarm/daemon.py) |
 | Turn-start reminder | Wake-up prompt says "new posts up to #N, you have read up to #M" | [`prompts.py`](../src/openswarm/prompts.py) |
-| Park guard | `swarm_wait` refuses to park while posts for the worker are waiting; the daemon also re-runs a worker whose turn ended with unread mentions | [`server.py`](../src/openswarm/server.py), [`store.py`](../src/openswarm/store.py) |
+| Park guard | `swarm_wait` refuses to park while posts for the worker are waiting; the daemon also re-runs a worker whose turn ended with unread mentions | [`server.py`](../src/openswarm/server.py), [`store.py`](../src/openswarm/store.py), [`daemon.py`](../src/openswarm/daemon.py) |
 | Stall monitor (an LLM worker on a timer) | Code: the coordinator's `swarm_wait` returns `[idle]` once no worker is running or about to be woken; failed turns are posted as `[error]` | [`server.py`](../src/openswarm/server.py), [`daemon.py`](../src/openswarm/daemon.py) |
 | Narrator overview and IDE pane | `openswarm board` (web) and `openswarm watch` (terminal) | [`web.py`](../src/openswarm/web.py), [`static/board.html`](../src/openswarm/static/board.html), [`watch.py`](../src/openswarm/watch.py) |
 | `members.json` roster | `state.json` (title, board head, channels, members) | [`store.py`](../src/openswarm/store.py) |
