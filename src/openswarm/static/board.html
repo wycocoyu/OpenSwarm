@@ -684,7 +684,7 @@ details.ended[open] > summary .chev { transform: rotate(90deg); }
       stalled: (c) => `No activity since ${c}`,
       stalledTip: "No output and no CPU use for a while. The coordinator can extend the turn; otherwise it will be stopped.",
       showMore: "Show more", showLess: "Show less", newPosts: (n) => `↓ ${n} new message${n === 1 ? "" : "s"}`,
-      done: "Done", error: "Error", blocked: "Blocked", today: "Today", yesterday: "Yesterday",
+      done: "Done", error: "Error", quota: "Out of quota", blocked: "Blocked", today: "Today", yesterday: "Yesterday",
       noSwarms: "No swarms yet", noSwarmsBody: "Start one here and talk to an agent directly, or ask your agent to do something “with a swarm”.",
       newSwarm: "New swarm", addAgent: "Add an agent", create: "Create", add: "Add", loading: "Loading…",
       fmTitle: "Title (optional)", fmFolder: "Working folder", fmFirst: "First agent", fmName: "Name",
@@ -740,7 +740,7 @@ details.ended[open] > summary .chev { transform: rotate(90deg); }
       stalled: (c) => `${c} 起无活动`,
       stalledTip: "一段时间没有输出、也没有占用 CPU。协调者可以延长这一轮，否则会被停止。",
       showMore: "展开全文", showLess: "收起", newPosts: (n) => `↓ ${n} 条新消息`,
-      done: "完成", error: "出错", blocked: "受阻", today: "今天", yesterday: "昨天",
+      done: "完成", error: "出错", quota: "额度用尽", blocked: "受阻", today: "今天", yesterday: "昨天",
       noSwarms: "还没有 Swarm", noSwarmsBody: "在这里新建一个，直接和智能体对话；或者让你的智能体“用 swarm 来做”一件事。",
       newSwarm: "新建 swarm", addAgent: "添加智能体", create: "创建", add: "添加", loading: "正在加载…",
       fmTitle: "标题（可不填）", fmFolder: "工作目录", fmFirst: "第一个智能体", fmName: "名字",
@@ -866,7 +866,7 @@ details.ended[open] > summary .chev { transform: rotate(90deg); }
   }
 
   // Text: ``` blocks, `code`, headings, bullets, **bold**, links, @mentions, #N refs, [status] tags.
-  const TOKEN = /@([A-Za-z][A-Za-z0-9_-]*)|#(\d+)|\[(done|approved|error|blocked)\]|\*\*([^*\n]+?)\*\*|(https?:\/\/[^\s<>"'）)\]】]+)/gi;
+  const TOKEN = /@([A-Za-z][A-Za-z0-9_-]*)|#(\d+)|\[(done|approved|error|blocked|quota)\]|\*\*([^*\n]+?)\*\*|(https?:\/\/[^\s<>"'）)\]】]+)/gi;
   function inline(s) {
     let out = "", last = 0, m;
     TOKEN.lastIndex = 0;
@@ -879,7 +879,7 @@ details.ended[open] > summary .chev { transform: rotate(90deg); }
         if (!/[\w&#]/.test(prev)) html = `<a class="ref" href="#" data-seq="${m[2]}">#${m[2]}</a>`;
       } else if (m[3] !== undefined) {
         const k = m[3].toLowerCase();
-        html = `<span class="tag tag-${k === "error" ? "err" : k === "blocked" ? "warn" : "ok"}">[${esc(m[3])}]</span>`;
+        html = `<span class="tag tag-${k === "error" ? "err" : k === "blocked" || k === "quota" ? "warn" : "ok"}">[${esc(m[3])}]</span>`;
       } else if (m[4] !== undefined) {
         html = `<strong>${esc(m[4])}</strong>`;
       } else {
@@ -1231,6 +1231,7 @@ details.ended[open] > summary .chev { transform: rotate(90deg); }
     text = text.split("\n")[0].slice(0, 100);
     if (/\[error\]/i.test(text)) return ["err", t("error")];
     if (/\[blocked\]/i.test(text)) return ["warn", t("blocked")];
+    if (/\[quota\]/i.test(text)) return ["warn", t("quota")];
     if (/\[(done|approved)\]/i.test(text)) return ["ok", t("done")];
     return null;
   }

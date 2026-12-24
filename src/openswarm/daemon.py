@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from . import progress, prompts, watchdog
-from .harnesses import BACKENDS, PROMPT_ARG, Backend, TurnResult
+from .harnesses import BACKENDS, PROMPT_ARG, Backend, TurnResult, is_quota_error
 from .store import LIVE_STATES, MAIN, MAX_POST, USER, Swarm, addressed_to, try_lock, wake_trigger
 
 POLL_SECONDS = 0.5
@@ -147,6 +147,15 @@ def _boss(member: dict[str, Any]) -> str:
 def _neutralize(text: str) -> str:
     """Error text quoted on the board must not @mention anyone."""
     return text.replace("@", "@​")
+
+
+def _quota_hint(name: str) -> str:
+    """The action a quota failure calls for, spelled out for whoever has to act on it."""
+    return (f"The model behind this turn is out of quota or rate limited. It will not restart on its own, and "
+            f"retrying it will not help: switch {name} to a model with room left with "
+            f'swarm{{action:"model", name:"{name}", model:"..."}}; its conversation is kept. '
+            f'swarm{{action:"models"}} lists the names each harness takes, and if every model the user has is '
+            f"capped, say so instead of going round the workers.")
 
 
 class Daemon:
@@ -435,6 +444,7 @@ class Daemon:
             if not result.ok:
                 boss = _boss(member)
                 backend = self.backends[member["backend"]]
+                marker = "error"
                 kept = ("Its conversation is kept: mention it to continue." if member.get("session_ready") else
                         "It had no conversation yet: mention it to start again from its task.")
                 if by_user:
@@ -449,9 +459,12 @@ class Daemon:
                             f'swarm{{action:"limits", name:"{name}", limits:{{"stall_minutes": 60}}}} (or '
                             f'"max_minutes": 0 for no cap) and @mention it to continue; for long jobs, tell it '
                             f"to run them in the background with a log and check back.")
+                elif is_quota_error(result.error):
+                    # Quota is the one failure the coordinator can settle itself, and it never clears alone.
+                    marker, hint = "quota", _quota_hint(name)
                 else:
                     hint = backend.hint(result.error)
-                text = (f"@{boss} [error] {name}'s turn failed: {_neutralize(result.error)}\n"
+                text = (f"@{boss} [{marker}] {name}'s turn failed: {_neutralize(result.error)}\n"
                         f"Ran on: {turn.runtime or member['backend']}, turn started {time.strftime('%H:%M:%S', time.localtime(turn.started))}\n"
                         + (f"Hint: {hint}\n" if hint else "") + f"Log: {turn.out_path}")
                 seq = self.swarm.append(state, "openswarm", text, channel)

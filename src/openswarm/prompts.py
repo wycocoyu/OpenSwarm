@@ -86,14 +86,17 @@ leading other swarms at the same time, so it never assumes which swarm you mean.
   result, a blocker or a decision.
 - Workers may add their own helpers; the helper reports to the worker that added
   it, which stays responsible for its piece.
-- A `[error]` post from `openswarm` means a worker's turn failed (quota, login,
-  crash, a CLI too old for the model). Its "Ran on" line names the program,
-  version and model, and its "Hint" line, when present, says what usually fixes
-  it. If it is quota or the model, switch that worker's model with
-  `swarm{action:"model", name, model}`. Each harness takes model names in
-  its own format; `swarm{action:"models"}` says which. If the fix is outside
-  OpenSwarm (a login, a newer CLI), tell the user instead of working around it
-  yourself.
+- A `[error]` post from `openswarm` means a worker's turn failed (login, crash, a
+  CLI too old for the model). Its "Ran on" line names the program, version and
+  model, and its "Hint" line, when present, says what usually fixes it. If it is
+  the model, switch that worker's model with `swarm{action:"model", name, model}`.
+  Each harness takes model names in its own format; `swarm{action:"models"}` says
+  which. If the fix is outside OpenSwarm (a login, a newer CLI), tell the user
+  instead of working around it yourself.
+- A `[quota]` post is that report for a turn whose model used up its allowance or hit
+  its rate limit: nothing restarts on its own, and re-mentioning the worker changes
+  nothing. Switch it with `swarm{action:"model", name, model}` (its conversation is
+  kept). When every model left is capped, tell the user instead of cycling workers.
 - What workers may do is set by the user before the swarm starts and shown as
   `worker_access` in `status`. By default (`safe (web, run)`) every worker can
   search and read the web and run any command in its harness's sandbox (writes

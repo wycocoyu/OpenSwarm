@@ -14,7 +14,8 @@ from typing import Any
 
 from .agy import AgyBackend
 from .pi import PiBackend
-from .base import PROMPT_ARG, SERVER_NAME, Backend, Launch, TurnResult, worker_access, worker_mode
+from .base import (PROMPT_ARG, SERVER_NAME, Backend, Launch, TurnResult, is_quota_error, worker_access,
+                   worker_mode)
 from .claude import ClaudeBackend
 from .codex import CodexBackend
 from .dsh import DshBackend
