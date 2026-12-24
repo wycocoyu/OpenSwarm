@@ -2,6 +2,9 @@
 
 ``post``, ``read``, ``wait`` and ``status`` are the board tools for a shell, so an agent whose
 harness cannot load an MCP server still joins the same swarm (see :mod:`openswarm.member`).
+
+``add``, ``kill``, ``stop``, ``revive``, ``models`` and ``new-swarm`` are the management verbs
+a host needs to drive a whole swarm from a shell, each thin over :mod:`openswarm.user`.
 """
 
 from __future__ import annotations
@@ -62,6 +65,37 @@ def main(argv: list[str] | None = None) -> None:
     wait.add_argument("--timeout", type=float, default=None, help="seconds to wait (default 600)")
     status = sub.add_parser("status", help="every member, its state and its board positions")
     _shared(status, who=False)
+    add = sub.add_parser("add", help="add a worker to a swarm, or --new to start one the user leads")
+    add.add_argument("swarm_id", nargs="?",
+                     help="swarm id or prefix (default: $OPENSWARM_DIR, else the newest swarm)")
+    add.add_argument("--new", action="store_true", help="start a new swarm the user leads (needs --title)")
+    add.add_argument("--title", default="", help="the new swarm's title (with --new)")
+    add.add_argument("--name", action="append", default=[], help="worker name (repeat to add several)")
+    add.add_argument("--backend", default="", help="harness the worker runs on (default: the swarm's)")
+    add.add_argument("--model", default="", help="model for the worker (see the models verb)")
+    add.add_argument("--effort", default="", help="reasoning effort for the worker")
+    add.add_argument("--cwd", default="", help="folder the worker works in (the new swarm's folder with --new)")
+    add.add_argument("--brief", default="",
+                     help="what the worker starts on; without it it waits for a post that calls on it")
+    add.add_argument("--json", action="store_true", help="print JSON instead of text")
+    kill = sub.add_parser("kill", help="end an agent (revivable); --name all ends every live one")
+    kill.add_argument("swarm_id", nargs="?", help="swarm id or prefix (default: the newest swarm)")
+    kill.add_argument("--name", required=True, help="the agent to end, or 'all'")
+    kill.add_argument("--json", action="store_true", help="print JSON instead of text")
+    stop = sub.add_parser("stop", help="stop an agent's running turn, keeping its conversation")
+    stop.add_argument("swarm_id", nargs="?", help="swarm id or prefix (default: the newest swarm)")
+    stop.add_argument("--name", required=True, help="the agent whose turn to stop")
+    stop.add_argument("--json", action="store_true", help="print JSON instead of text")
+    revive = sub.add_parser("revive", help="bring an ended agent back, parked (--name all: every ended one)")
+    revive.add_argument("swarm_id", nargs="?", help="swarm id or prefix (default: the newest swarm)")
+    revive.add_argument("--name", required=True, help="the agent to bring back, or 'all'")
+    revive.add_argument("--json", action="store_true", help="print JSON instead of text")
+    models = sub.add_parser("models", help="list the harnesses and the models each can take")
+    models.add_argument("--json", action="store_true", help="print JSON instead of text")
+    new_swarm = sub.add_parser("new-swarm", help="start a swarm the user leads, with no coordinator")
+    new_swarm.add_argument("--title", required=True, help="a short name for the job")
+    new_swarm.add_argument("--folder", required=True, help="the folder the swarm works in")
+    new_swarm.add_argument("--json", action="store_true", help="print JSON instead of text")
     sub.add_parser("ls", help="list swarms")
     daemon = sub.add_parser("daemon", help=argparse.SUPPRESS)
     daemon.add_argument("swarm_dir")
@@ -155,3 +189,75 @@ def main(argv: list[str] | None = None) -> None:
                 _emit(out, args.json, "\n".join(rows))
         except (LookupError, ValueError) as exc:
             sys.exit(str(exc))
+    elif args.command == "add":
+        from . import user
+        from .store import Swarm
+        names = [n.strip() for n in args.name if n and n.strip()]
+        if not names:
+            sys.exit("add needs at least one --name")
+        if args.new:
+            if not args.title.strip():
+                sys.exit("add --new needs --title: a short name for the new swarm")
+            try:
+                made = user.create(args.title, args.cwd or os.getcwd())
+                swarm = Swarm.find(made["swarm_id"])
+            except (LookupError, ValueError) as exc:
+                sys.exit(str(exc))
+        elif (args.swarm_id or "").strip():
+            try:
+                swarm = Swarm.find(args.swarm_id)
+            except (LookupError, ValueError) as exc:
+                sys.exit(str(exc))
+        else:
+            sys.exit("add needs a swarm id, or --new with --title")
+        added = []
+        for worker in names:
+            agent = {"name": worker, "backend": args.backend, "model": args.model,
+                     "effort": args.effort, "brief": args.brief}
+            if not args.new and args.cwd:
+                agent["cwd"] = args.cwd
+            try:
+                added += user.add(swarm, agent)["workers"]
+            except (LookupError, ValueError) as exc:
+                sys.exit(str(exc))
+        _emit({"workers": added}, args.json, f"added {', '.join(w['name'] for w in added)} to {swarm.id}")
+    elif args.command in ("kill", "stop", "revive"):
+        from . import member, user
+        from .store import Swarm
+        try:
+            swarm = Swarm.find(args.swarm_id) if (args.swarm_id or "").strip() else member.resolve("")[0]
+        except (LookupError, ValueError) as exc:
+            sys.exit(str(exc))
+        name = args.name.strip()
+        if not name:
+            sys.exit(f"{args.command} needs --name")
+        try:
+            if args.command == "kill":
+                out = user.end(swarm) if name == "all" else user.kill(swarm, name)
+                line = f"ended {', '.join(out['ended'])}"
+            elif args.command == "revive":
+                out = user.revive(swarm, name)
+                line = f"revived {', '.join(out['revived'])}"
+            else:
+                out = user.stop(swarm, name)
+                line = f"stopped {name}" if out["stopped"] else f"{name} had no turn running"
+        except (LookupError, ValueError) as exc:
+            sys.exit(str(exc))
+        _emit(out, args.json, line)
+    elif args.command == "models":
+        from .harnesses import catalog
+        rows = catalog()
+        if args.json:
+            print(json.dumps(rows, ensure_ascii=False))
+        else:
+            for row in rows:
+                listed = ", ".join(row.get("models") or []) or row.get("models_note") or "-"
+                absent = "" if row["available"] else " (not installed)"
+                print(f"{row['backend']:<8} {row['name']}{absent}  models: {listed}")
+    elif args.command == "new-swarm":
+        from . import user
+        try:
+            out = user.create(args.title, args.folder)
+        except (LookupError, ValueError) as exc:
+            sys.exit(str(exc))
+        _emit(out, args.json, f"created {out['swarm_id']} \u00b7 {out['title']} (you lead it)")
