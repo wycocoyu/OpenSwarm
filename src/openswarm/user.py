@@ -3,7 +3,8 @@
 The user is not a member: nothing wakes them, and they post as ``user``, a name no
 agent can take. Their posts wake members by the same rules as anyone's. A swarm the
 user starts has no coordinator; an agent added with no author reports to the user.
-:func:`resolve_author` picks the member a command-line ``add`` speaks as.
+:func:`resolve_author` and :func:`resolve_backend` pick what a command-line ``add`` speaks as
+and what it runs on.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from typing import Any
 
 from . import team
 from .daemon import ensure_daemon, stop_daemon
-from .harnesses import BACKENDS
+from .harnesses import BACKENDS, default_backend
 from .store import MAIN, MAX_POST, USER, Swarm, check_channel, delivery
 
 MAX_TEXT = MAX_POST
@@ -68,9 +69,9 @@ def create(title: str, cwd: str, agent: dict[str, Any] | None = None) -> dict[st
 
 
 def resolve_author(swarm: Swarm, author: str = "") -> str:
-    """Who an ``add`` speaks as: ``author`` when given, which must name a live member or the user;
-    with none, the swarm's coordinator if it has one, else the user. A name no one in the roster
-    holds raises ``ValueError`` listing what the roster does hold."""
+    """Who an ``add`` speaks as: ``author`` when given, which must name a member of the roster or
+    the user; with none, the swarm's coordinator if it has one, else the user. A name no one in the
+    roster holds raises ``ValueError`` listing what the roster does hold."""
     wanted = author.strip()
     members = swarm.read_state()["members"]
     if not wanted:
@@ -81,6 +82,17 @@ def resolve_author(swarm: Swarm, author: str = "") -> str:
         roster = ", ".join(sorted(members)) or "no one yet"
         raise ValueError(f"--as {wanted!r} is not a member of this swarm; the roster holds {roster}")
     return wanted
+
+
+def resolve_backend(swarm: Swarm, backend: str = "") -> str:
+    """The harness an ``add`` puts a worker on: ``backend`` when given, else the harness the
+    swarm's coordinator runs, else :func:`default_backend`. A name handed in stays untouched, so
+    an unknown harness is still refused by :func:`team.setup` with the list of real ones."""
+    wanted = backend.strip()
+    if wanted:
+        return wanted
+    coordinator = swarm.read_state()["members"].get("coordinator", {})
+    return coordinator.get("backend") or default_backend()
 
 
 def add(swarm: Swarm, agent: dict[str, Any], author: str = USER) -> dict[str, Any]:

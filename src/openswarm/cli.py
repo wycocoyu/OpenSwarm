@@ -72,7 +72,8 @@ def main(argv: list[str] | None = None) -> None:
     add.add_argument("--new", action="store_true", help="start a new swarm the user leads (needs --title)")
     add.add_argument("--title", default="", help="the new swarm's title (with --new)")
     add.add_argument("--name", action="append", default=[], help="worker name (repeat to add several)")
-    add.add_argument("--backend", default="", help="harness the worker runs on (default: the swarm's)")
+    add.add_argument("--backend", default="", help="harness the worker runs on (default: the harness the"
+                          " swarm's coordinator runs, else $OPENSWARM_BACKEND)")
     add.add_argument("--model", default="", help="model for the worker (see the models verb)")
     add.add_argument("--effort", default="", help="reasoning effort for the worker")
     add.add_argument("--cwd", default="", help="folder the worker works in (the new swarm's folder with --new)")
@@ -220,11 +221,12 @@ def main(argv: list[str] | None = None) -> None:
             sys.exit("add needs a swarm id, or --new with --title")
         try:
             author = user.resolve_author(swarm, args.as_name)
+            backend = user.resolve_backend(swarm, args.backend)
         except (LookupError, ValueError) as exc:
             sys.exit(str(exc))
         added = []
         for worker in names:
-            agent = {"name": worker, "backend": args.backend, "model": args.model,
+            agent = {"name": worker, "backend": backend, "model": args.model,
                      "effort": args.effort, "brief": args.brief}
             if not args.new and args.cwd:
                 agent["cwd"] = args.cwd

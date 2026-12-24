@@ -151,9 +151,33 @@ def test_add_json_reports_the_author_used(env, capsys):
 
 
 def test_add_new_leaves_the_swarm_leaderless(env, capsys, tmp_path):
-    cli.main(["add", "--new", "--title", "Solo", "--backend", "claude", "--cwd", str(tmp_path),
+    cli.main(["add", "--new", "--title", "Solo", "--cwd", str(tmp_path),
               "--name", "w", "--brief", "go", "--json"])
     out = json.loads(capsys.readouterr().out)
     assert out["author"] == "user", "a swarm the user starts has no coordinator to speak as"
     state = Swarm.find(Swarm.list_all()[0]["id"]).read_state()
     assert "coordinator" not in state["members"] and state["members"]["w"]["parent"] == "user"
+    assert state["members"]["w"]["backend"] == "claude", "--new takes the host default, not a refusal"
+
+
+def test_add_without_a_backend_runs_where_the_coordinator_runs(env, capsys):
+    swarm = Swarm.create("cli admin", os.getcwd(), coordinator_backend="codex")
+    cli.main(["add", swarm.id, "--name", "w", "--brief", "go"])
+    capsys.readouterr()
+    assert swarm.read_state()["members"]["w"]["backend"] == "codex", "the bound swarm wins over $OPENSWARM_BACKEND"
+
+
+def test_add_without_a_backend_or_a_coordinator_falls_back_to_the_host(env, capsys):
+    swarm = user_led()
+    cli.main(["add", swarm.id, "--name", "w", "--brief", "go"])
+    capsys.readouterr()
+    assert swarm.read_state()["members"]["w"]["backend"] == "claude"
+
+
+def test_add_still_refuses_a_harness_that_does_not_exist(env, capsys):
+    swarm = coordinator_led()
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main(["add", swarm.id, "--backend", "nope", "--name", "w", "--brief", "go"])
+    message = str(excinfo.value)
+    assert message.startswith("backend must be one of"), message
+    assert "w" not in swarm.read_state()["members"], "a refused add leaves no member behind"
