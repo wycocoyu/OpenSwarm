@@ -30,8 +30,9 @@ def _carry_uncommitted(top: str, target: Path) -> None:
     covers adds, renames, deletions and modifications at once; an edit that was unstaged in
     the source arrives staged, since one patch cannot keep the two apart. Untracked files are
     copied one by one from ``git ls-files --others --exclude-standard``, so what
-    ``.gitignore`` hides stays hidden. A workspace that cannot be finished is deleted instead
-    of being left half built, and the source checkout is only ever read.
+    ``.gitignore`` hides stays hidden. A nested git repository is listed as a plain directory
+    and stays behind too: the worker clones what it needs. A workspace that cannot be finished
+    is deleted instead of being left half built, and the source checkout is only ever read.
     """
     try:
         diff = subprocess.run(["git", "diff", "HEAD", "--binary"], cwd=top, capture_output=True)
@@ -44,10 +45,11 @@ def _carry_uncommitted(top: str, target: Path) -> None:
                 detail = (applied.stderr or applied.stdout).decode(errors="replace").strip()
                 raise ValueError(f"git apply --index failed: {detail}")
         for rel in _git("ls-files", "--others", "--exclude-standard", "-z", cwd=top).split("\0"):
-            if not rel:
+            source = Path(top) / rel
+            if not (source.is_file() or source.is_symlink()):
                 continue
             (target / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(Path(top) / rel, target / rel, follow_symlinks=False)
+            shutil.copy2(source, target / rel, follow_symlinks=False)
     except (OSError, ValueError) as exc:
         _discard(top, target)
         raise ValueError(f"workspace {target} was removed: the uncommitted work in {top} could not be "

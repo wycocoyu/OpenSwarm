@@ -36,6 +36,14 @@ def repo(tmp_path) -> Path:
     (root / "ignored.txt").write_text("ignored\n")
     (root / "build").mkdir()
     (root / "build" / "cache.txt").write_text("ignored\n")
+    (root / "notes").mkdir()
+    (root / "notes" / "draft.txt").write_text("draft\n")
+    vendored = root / "vendored"
+    vendored.mkdir()
+    git("init", "-q", cwd=vendored)
+    (vendored / "lib.txt").write_text("lib\n")
+    git("add", "lib.txt", cwd=vendored)
+    git("commit", "-qm", "inner", cwd=vendored)
     return root
 
 
@@ -47,6 +55,7 @@ def test_worktree_carries_staged_unstaged_and_untracked(tmp_path, repo):
     assert (work / "staged.txt").read_text() == "staged\n"
     assert (work / "unstaged.txt").read_text() == "unstaged\n"
     assert (work / "untracked.txt").read_text() == "untracked\n"
+    assert (work / "notes" / "draft.txt").read_text() == "draft\n"
     assert (work / "renamed.txt").read_text() == "base\n" and not (work / "moved.txt").exists()
     assert not (work / "removed.txt").exists()
 
@@ -74,6 +83,16 @@ def test_the_source_checkout_keeps_its_own_state(tmp_path, repo):
     workspace.create("worktree", str(repo), tmp_path / "swarm", "swarm1234", "w")
     assert git("status", "--porcelain", cwd=repo) == before, "the author's checkout was not left alone"
     assert "staged.txt" in git("diff", "--cached", "--name-only", cwd=repo)
+
+
+def test_a_nested_repository_stays_behind(tmp_path, repo):
+    """``git ls-files --others`` reports an embedded repo as a directory, which is not ours to copy."""
+    for mode in ("worktree", "clone"):
+        path, _ = workspace.create(mode, str(repo), tmp_path / mode, "swarm1234", "w")
+        work = Path(path)
+        assert not (work / "vendored").exists(), f"{mode} tried to carry an inner repository"
+        assert (work / "untracked.txt").read_text() == "untracked\n", f"{mode} lost the real work"
+    assert (repo / "vendored" / ".git").is_dir(), "the author lost its inner repository"
 
 
 def test_a_clean_checkout_still_gets_a_plain_workspace(tmp_path):
