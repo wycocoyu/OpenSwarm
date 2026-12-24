@@ -3,8 +3,9 @@
 ``post``, ``read``, ``wait`` and ``status`` are the board tools for a shell, so an agent whose
 harness cannot load an MCP server still joins the same swarm (see :mod:`openswarm.member`).
 
-``add``, ``kill``, ``stop``, ``revive``, ``models`` and ``new-swarm`` are the management verbs
-a host needs to drive a whole swarm from a shell, each thin over :mod:`openswarm.user`.
+``add``, ``kill``, ``stop``, ``revive``, ``models``, ``new-swarm`` and ``resume`` are the
+management verbs a host needs to drive a whole swarm from a shell, thin over :mod:`openswarm.user`
+(``resume`` over :func:`openswarm.team.take_over`, mirroring the MCP ``resume`` action).
 """
 
 from __future__ import annotations
@@ -96,6 +97,10 @@ def main(argv: list[str] | None = None) -> None:
     new_swarm.add_argument("--title", required=True, help="a short name for the job")
     new_swarm.add_argument("--folder", required=True, help="the folder the swarm works in")
     new_swarm.add_argument("--json", action="store_true", help="print JSON instead of text")
+    resume = sub.add_parser("resume", help="lead a swarm the user started: install a coordinator (MCP resume)")
+    resume.add_argument("swarm_id", nargs="?", help="swarm id or prefix (default: the newest swarm)")
+    resume.add_argument("--backend", default="", help="what the coordinator runs on (default: the host's backend)")
+    resume.add_argument("--json", action="store_true", help="print JSON instead of text")
     sub.add_parser("ls", help="list swarms")
     daemon = sub.add_parser("daemon", help=argparse.SUPPRESS)
     daemon.add_argument("swarm_dir")
@@ -254,6 +259,19 @@ def main(argv: list[str] | None = None) -> None:
                 listed = ", ".join(row.get("models") or []) or row.get("models_note") or "-"
                 absent = "" if row["available"] else " (not installed)"
                 print(f"{row['backend']:<8} {row['name']}{absent}  models: {listed}")
+    elif args.command == "resume":
+        from . import member, team
+        from .daemon import ensure_daemon
+        from .harnesses import default_backend
+        from .store import Swarm
+        try:
+            swarm = Swarm.find(args.swarm_id) if (args.swarm_id or "").strip() else member.resolve("")[0]
+            joined = team.take_over(swarm, args.backend or default_backend())
+            ensure_daemon(swarm)
+        except (LookupError, ValueError) as exc:
+            sys.exit(str(exc))
+        _emit({"joined": joined, "swarm_id": swarm.id}, args.json,
+              f"{swarm.id} " + ("is yours to lead" if joined else "already has a coordinator"))
     elif args.command == "new-swarm":
         from . import user
         try:
