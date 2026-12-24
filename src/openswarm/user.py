@@ -2,7 +2,9 @@
 
 The user is not a member: nothing wakes them, and they post as ``user``, a name no
 agent can take. Their posts wake members by the same rules as anyone's. A swarm the
-user starts has no coordinator; the agents the user adds report to the user.
+user starts has no coordinator; an agent added with no author reports to the user.
+:func:`resolve_author` and :func:`resolve_backend` pick what a command-line ``add`` speaks as
+and what it runs on.
 """
 
 from __future__ import annotations
@@ -12,7 +14,7 @@ from typing import Any
 
 from . import team
 from .daemon import ensure_daemon, stop_daemon
-from .harnesses import BACKENDS
+from .harnesses import BACKENDS, default_backend
 from .store import MAIN, MAX_POST, USER, Swarm, check_channel, delivery
 
 MAX_TEXT = MAX_POST
@@ -66,11 +68,40 @@ def create(title: str, cwd: str, agent: dict[str, Any] | None = None) -> dict[st
     return {"swarm_id": swarm.id, "title": title or "untitled", "workers": workers}
 
 
-def add(swarm: Swarm, agent: dict[str, Any]) -> dict[str, Any]:
-    """Add an agent that reports to the user (``{name, backend, model?, effort?, cwd?, brief?}``).
-    With a brief it starts on it; without one it waits for the user's first post to it."""
+def resolve_author(swarm: Swarm, author: str = "") -> str:
+    """Who an ``add`` speaks as: ``author`` when given, which must name a member of the roster or
+    the user; with none, the swarm's coordinator if it has one, else the user. A name no one in the
+    roster holds raises ``ValueError`` listing what the roster does hold."""
+    wanted = author.strip()
+    members = swarm.read_state()["members"]
+    if not wanted:
+        return "coordinator" if "coordinator" in members else USER
+    if wanted == USER:
+        return USER
+    if wanted not in members:
+        roster = ", ".join(sorted(members)) or "no one yet"
+        raise ValueError(f"--as {wanted!r} is not a member of this swarm; the roster holds {roster}")
+    return wanted
+
+
+def resolve_backend(swarm: Swarm, backend: str = "") -> str:
+    """The harness an ``add`` puts a worker on: ``backend`` when given, else the harness the
+    swarm's coordinator runs, else :func:`default_backend`. A name handed in stays untouched, so
+    an unknown harness is still refused by :func:`team.setup` with the list of real ones."""
+    wanted = backend.strip()
+    if wanted:
+        return wanted
+    coordinator = swarm.read_state()["members"].get("coordinator", {})
+    return coordinator.get("backend") or default_backend()
+
+
+def add(swarm: Swarm, agent: dict[str, Any], author: str = USER) -> dict[str, Any]:
+    """Add an agent that reports to ``author`` (``{name, backend, model?, effort?, cwd?, brief?}``).
+    With a brief it starts on it, posted by ``author``; without one it waits for the first post to
+    it. ``author`` defaults to the user, whom nothing wakes: see :func:`resolve_author`."""
     names, how, brief = _agent(swarm.read_state(), agent)
-    return {"workers": team.add(swarm, names, [brief], how, USER, USER)}
+    workers = team.add(swarm, names, [brief], how, author, author)
+    return {"workers": workers, "author": author}
 
 
 def _worker(swarm: Swarm, name: str, ended: bool = False) -> str:

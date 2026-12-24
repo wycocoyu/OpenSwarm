@@ -72,12 +72,16 @@ def main(argv: list[str] | None = None) -> None:
     add.add_argument("--new", action="store_true", help="start a new swarm the user leads (needs --title)")
     add.add_argument("--title", default="", help="the new swarm's title (with --new)")
     add.add_argument("--name", action="append", default=[], help="worker name (repeat to add several)")
-    add.add_argument("--backend", default="", help="harness the worker runs on (default: the swarm's)")
+    add.add_argument("--backend", default="", help="harness the worker runs on (default: the harness the"
+                          " swarm's coordinator runs, else $OPENSWARM_BACKEND)")
     add.add_argument("--model", default="", help="model for the worker (see the models verb)")
     add.add_argument("--effort", default="", help="reasoning effort for the worker")
     add.add_argument("--cwd", default="", help="folder the worker works in (the new swarm's folder with --new)")
     add.add_argument("--brief", default="",
                      help="what the worker starts on; without it it waits for a post that calls on it")
+    add.add_argument("--as", dest="as_name", default="",
+                     help="member the brief is posted as, and who the worker reports to "
+                          "(default: the swarm's coordinator if it has one, else the user)")
     add.add_argument("--json", action="store_true", help="print JSON instead of text")
     kill = sub.add_parser("kill", help="end an agent (revivable); --name all ends every live one")
     kill.add_argument("swarm_id", nargs="?", help="swarm id or prefix (default: the newest swarm)")
@@ -196,7 +200,7 @@ def main(argv: list[str] | None = None) -> None:
             sys.exit(str(exc))
     elif args.command == "add":
         from . import user
-        from .store import Swarm
+        from .store import Swarm, USER
         names = [n.strip() for n in args.name if n and n.strip()]
         if not names:
             sys.exit("add needs at least one --name")
@@ -215,17 +219,24 @@ def main(argv: list[str] | None = None) -> None:
                 sys.exit(str(exc))
         else:
             sys.exit("add needs a swarm id, or --new with --title")
+        try:
+            author = user.resolve_author(swarm, args.as_name)
+            backend = user.resolve_backend(swarm, args.backend)
+        except (LookupError, ValueError) as exc:
+            sys.exit(str(exc))
         added = []
         for worker in names:
-            agent = {"name": worker, "backend": args.backend, "model": args.model,
+            agent = {"name": worker, "backend": backend, "model": args.model,
                      "effort": args.effort, "brief": args.brief}
             if not args.new and args.cwd:
                 agent["cwd"] = args.cwd
             try:
-                added += user.add(swarm, agent)["workers"]
+                added += user.add(swarm, agent, author)["workers"]
             except (LookupError, ValueError) as exc:
                 sys.exit(str(exc))
-        _emit({"workers": added}, args.json, f"added {', '.join(w['name'] for w in added)} to {swarm.id}")
+        who = "" if author == USER else f" as {author}"
+        _emit({"workers": added, "author": author}, args.json,
+              f"added {', '.join(w['name'] for w in added)} to {swarm.id}{who}")
     elif args.command in ("kill", "stop", "revive"):
         from . import member, user
         from .store import Swarm
