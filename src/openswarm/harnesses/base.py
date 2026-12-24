@@ -156,6 +156,29 @@ def readable(text: str, limit: int = 600) -> str:
     return text if len(text) <= limit else text[:limit] + "..."
 
 
+# How providers say "this model has no room left right now", in their own words: 429 and
+# its phrases, the rate-limit and insufficient-quota codes, the allowance phrasings, and
+# the Chinese forms a plan-capped answer comes back as.
+_QUOTA_RE = re.compile(
+    r"(?<!\d)429(?!\d)"            # the status code, not a longer number that holds it
+    r"|rate[\s_-]*limit|too many requests"
+    r"|insufficient[\s_-]*quota|\bquota|allowance"
+    r"|not asked again before"
+    r"|用量上限|额度|配额|限额",
+    re.I,
+)
+
+
+def is_quota_error(text: str) -> bool:
+    """Did this turn die because the model is out of quota or rate limited?
+
+    Such a failure deserves its own report: the one thing that works is switching that
+    member to another model, and nothing clears on its own. Everything else (a missing
+    command, a refused permission, a crash) stays an ordinary error.
+    """
+    return bool(_QUOTA_RE.search(text or ""))
+
+
 _VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 _VERSION_CACHE: dict[str, tuple[float, tuple[int, ...] | None]] = {}
 VERSION_CACHE_SECONDS = 600
