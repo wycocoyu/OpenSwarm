@@ -221,6 +221,11 @@ function number(value: unknown): number | undefined {
   return Number.isFinite(n) ? n : undefined;
 }
 
+/** The highest post number in a list, 0 when it is empty. */
+function highest(posts: BoardPost[]): number {
+  return posts.reduce((top, post) => Math.max(top, number(post.seq) ?? 0), 0);
+}
+
 function textOf(result: Renderable): string[] {
   const content = Array.isArray(result.content) ? result.content : [];
   for (const part of content) {
@@ -300,6 +305,10 @@ export default function openswarm(pi: ExtensionAPI): void {
       boundDir = join(home(), "swarms", id);
       delivered = 0;
     }
+    // Whatever a command handed over, this session has seen it, so the local cursor moves past
+    // it even when the board does not know this name and reports a cursor of 0.
+    const messages = fields(data).messages;
+    delivered = Math.max(delivered, highest(Array.isArray(messages) ? (messages as BoardPost[]) : []));
     const read = number(fields(data).you_have_read);
     if (read !== undefined && read > delivered) delivered = read;
     startWatch();
@@ -322,6 +331,21 @@ export default function openswarm(pi: ExtensionAPI): void {
     return readState(boundDir).members?.[member()] ? { as: member() } : {};
   }
 
+  /**
+   * Make this session the swarm's coordinator, so its posts are authored by a member that exists
+   * and a worker's `@coordinator [done]` reaches it. A swarm `new-swarm` creates has no
+   * coordinator (`user.py:64` passes `coordinator_backend=None`), and `resume` is the CLI over
+   * `team.take_over`. A launched worker already carries `$OPENSWARM_MEMBER`, so it is left alone.
+   */
+  let claimed = "";
+  async function lead(): Promise<void> {
+    if (!boundId || claimed === boundId) return;
+    claimed = boundId;
+    if ((process.env.OPENSWARM_MEMBER || "").trim()) return;
+    if (readState(boundDir).members?.coordinator) return;
+    await call("resume", [boundId], { backend: "pi" });
+  }
+
   async function board(
     verb: string,
     args: string[] = [],
@@ -341,15 +365,15 @@ export default function openswarm(pi: ExtensionAPI): void {
     try {
       const fresh = readNew(tail(join(boundDir, "board.jsonl")), delivered);
       if (!fresh.length) return;
-      const newest = Math.max(...fresh.map((post) => post.seq));
       const outcome = await call("read", swarmArgs(), asFlag());
       const reported = fields(outcome.data).messages;
-      // The command line owns the cursor: its list is what is unread, even when it is empty.
-      const posts = (Array.isArray(reported) ? (reported as BoardPost[]) : fresh).slice(0, WAKE_LIMIT);
+      const list = Array.isArray(reported) ? (reported as BoardPost[]) : fresh;
+      const posts = list.slice(0, WAKE_LIMIT);
       const channels = channelsOf();
-      // What this session already injected is not new, even if the board's cursor is behind.
+      // What this session already injected or showed the model is not new, whoever the board
+      // thinks is reading: a swarm the user leads has no coordinator, so its cursor stays 0.
       const mine = posts.filter((post) => post.seq > delivered && concerns(member(), post, channels));
-      delivered = Math.max(delivered, number(fields(outcome.data).you_have_read) ?? newest);
+      delivered = Math.max(delivered, highest(posts), Array.isArray(reported) ? highest(list) : 0);
       sync(outcome.data);
       if (!mine.length) return;
       // Pi's sendCustomMessage takes deliverAs "nextTurn" before triggerTurn and only queues it
@@ -418,6 +442,9 @@ export default function openswarm(pi: ExtensionAPI): void {
         if (!p.title) return toPi({ ok: false, text: "swarm new-swarm needs `title`: a short name for the job", data: null });
         opts.title = p.title;
         opts.folder = p.folder || ctx.cwd;
+        const made = await board(action, args, opts, NEW_SWARM_TIMEOUT_MS, signal);
+        await lead();
+        return toPi(made);
       } else if (action === "models") {
         return toPi(await call(action, [], {}, ADD_TIMEOUT_MS, signal));
       } else if (action === "status") {
@@ -450,12 +477,12 @@ export default function openswarm(pi: ExtensionAPI): void {
       const p = params(raw);
       const text = String(p.text || "").trim();
       if (!text) return toPi({ ok: false, text: "post_message: the post is empty", data: null });
-      const flags = only({ channel: p.channel });
+      const flags = only({ json: true, ...asFlag(), channel: p.channel });
       // boundary: the CLI never inserts --, and a swarm id before -- makes argparse reject the
       // rest, so a post starting with a dash is sent with no id: it lands on the newest swarm.
       const argv = text.startsWith("-")
-        ? cliCommand("post", [], only({ json: true, channel: p.channel })).concat("--", text)
-        : cliCommand("post", swarmArgs().concat(text), only({ json: true, channel: p.channel }));
+        ? cliCommand("post", [], only({ json: true, ...asFlag(), channel: p.channel })).concat("--", text)
+        : cliCommand("post", swarmArgs().concat(text), flags);
       const outcome = await run(argv, "post", CALL_TIMEOUT_MS, signal);
       sync(outcome.data);
       return toPi(outcome);
@@ -545,6 +572,7 @@ export default function openswarm(pi: ExtensionAPI): void {
         return;
       }
       sync(created.data);
+      await lead();
       const roster = fields((await board("status", swarmArgs())).data);
       const body = [
         `swarm ${boundId || "(unknown)"}`,
@@ -558,11 +586,13 @@ export default function openswarm(pi: ExtensionAPI): void {
   });
 
   pi.on("session_start", () => {
+    void lead();
     startWatch();
   });
   pi.on("session_shutdown", () => {
     stopWatch();
   });
 
+  void lead();
   startWatch();
 }
