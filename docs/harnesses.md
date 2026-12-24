@@ -15,6 +15,7 @@ way. For installing OpenSwarm into the coordinator's harness, see [INSTALL.md](.
 | Codex | `codex` | Codex CLI 0.167 (bundled with the ChatGPT app), a DeepSeek model through a custom provider | ✅ Tested end to end |
 | DeepSeek Harness | `dsh` | dsh 0.2.2, a DeepSeek model through a custom provider | ✅ Tested end to end |
 | Antigravity CLI | `agy` | agy 1.5.18, its default Gemini model | ✅ Tested: edits, commits, swarm tools, resume (see below) |
+| Pi | `pi` | pi 1.11.0, models through a local gateway (`magpie/qoder/efficient`) | ✅ Tested end to end (see below) |
 
 All tests ran on macOS. Windows code paths exist but have never been run.
 
@@ -30,6 +31,7 @@ through; the CLI, or the model behind it, rejects one it does not take.
 | Codex | `-c model_reasoning_effort=<level>` | what the model accepts, e.g. low, medium, high, xhigh |
 | DeepSeek Harness | `reasoningEffort` in the worker's model settings | needs `model` too; the model lists its effort ids |
 | Antigravity CLI | `--effort <level>` | a model id ending in `-low`, `-medium`, `-high` or `-xhigh` already sets it; a different effort is refused |
+| Pi | `--thinking <level>` | off, minimal, low, medium, high, xhigh, max |
 
 ### A mixed swarm that worked
 
@@ -280,6 +282,48 @@ coordinator wakes it again: its files and conversation are kept, and it carries 
 **Full mode:** `--dangerously-skip-permissions`.
 
 **Fork:** not supported (agy cannot fork a conversation).
+
+## Pi
+
+**How it runs:** `pi -p --mode json`, resumed with `--session-id <id>`. pi takes the prompt as
+a positional message after `--`, never on stdin.
+
+**Which binary:** `$OPENSWARM_PI_BIN` if set, else `pi` on PATH.
+
+**Model:** the CLI's default, unless the worker has a `model` (`--model`), written
+`provider/model` as `pi --list-models` prints it; `effort` goes to `--thinking`
+(`off, minimal, low, medium, high, xhigh, max`).
+
+**Sessions:** pi lets the caller name the session, so a worker is given its id before the
+first turn and a retried first turn resumes the same conversation.
+
+**MCP server:** pi has no per-run MCP option; it reads one file, `mcp.json` under
+`$PI_CODING_AGENT_DIR` (default `~/.pi/agent`). Every pi worker uses the same `openswarm`
+entry there, written with `exposure: "direct"` so the four board tools are ordinary tools and
+not hidden behind pi's codemode wrapper. pi passes its own environment to the servers it
+starts, so the worker's identity (`OPENSWARM_DIR`, `OPENSWARM_MEMBER`) reaches that entry and
+the server binds to the worker. If the entry is missing when the first pi worker starts,
+OpenSwarm adds it; an existing entry is left alone.
+
+**Extensions:** pi's MCP bridge is itself a built-in extension, so a worker runs
+`-ne -e builtin:mcp`: the user's own extensions (session naming, linters, formatters) stay
+out of a worker's turns, and the board tools stay in. `--no-extensions` without `-e`
+builtin:mcp leaves a worker with no way to post.
+
+**Permissions:** headless pi does not gate tools by permission prompt, so an allowlist is the
+wrong lever — and `--tools` silently drops MCP tools. Safe mode without the `run`
+capability therefore passes `--exclude-tools bash,powershell`; `--approve` trusts project-local
+files so the worker can edit in its own folder. With `full` mode nothing is excluded.
+
+**Quirks, and what the code does about them:**
+
+- `--mode json` prints one event per model call, and `turn_end` for a message that only asked
+  for a tool says `stopReason: "toolUse"`. Treating that as a failure makes every worker turn
+  look broken and posts a spurious `[error]`, so `toolUse` counts as a normal stop;
+- a refused or failing tool comes back as `stopReason: "error"` with `errorMessage`, which
+  `parse` reports;
+- pi's own token counts arrive per model call in `usage`, and cache hits are spelled apart
+  from input, so `cacheRead` counts as input for the board's cost line.
 
 ## Adding a harness
 
