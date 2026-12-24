@@ -295,7 +295,9 @@ a positional message after `--`, never on stdin.
 (`off, minimal, low, medium, high, xhigh, max`).
 
 **Sessions:** pi lets the caller name the session, so a worker is given its id before the
-first turn and a retried first turn resumes the same conversation.
+first turn and a retried first turn resumes the same conversation. `fork` works too:
+`--fork <source>` copies that conversation into the worker's own new session, and once the
+worker has run a turn its own session is used instead.
 
 **MCP server:** pi has no per-run MCP option; it reads one file, `mcp.json` under
 `$PI_CODING_AGENT_DIR` (default `~/.pi/agent`). Every pi worker uses the same `openswarm`
@@ -323,7 +325,10 @@ files so the worker can edit in its own folder. With `full` mode nothing is excl
 - a refused or failing tool comes back as `stopReason: "error"` with `errorMessage`, which
   `parse` reports;
 - pi's own token counts arrive per model call in `usage`, and cache hits are spelled apart
-  from input, so `cacheRead` counts as input for the board's cost line.
+  from input, so `cacheRead` counts as input for the board's cost line;
+- `swarm{action:"models"}` probes every harness, and one that fetches its CLI on demand (dsh
+  through `npx`) can take a minute, longer than pi's own tool timeout. OpenSwarm probes them
+  at the same time and cuts each off at `OPENSWARM_MODEL_TIMEOUT` (default 8s).
 
 ## Adding a harness
 

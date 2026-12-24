@@ -13,6 +13,7 @@ def test_pi_backend(tmp_path, monkeypatch):
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi"))
     monkeypatch.delenv("OPENSWARM_WORKER_MODE", raising=False)
     monkeypatch.delenv("OPENSWARM_WORKER_ALLOW", raising=False)
+    monkeypatch.delenv("OPENSWARM_PI_TOOLS", raising=False)
     server = {"command": sys.executable, "args": ["-m", "openswarm", "serve"], "env": {"OPENSWARM_DIR": "/d"}}
     member = {"name": "w", "cwd": str(tmp_path), "model": "magpie/qoder/efficient", "effort": "high",
               "session": "sess-9"}
@@ -34,6 +35,15 @@ def test_pi_backend(tmp_path, monkeypatch):
     # a first turn with no session yet still names one, so the retry resumes it
     fresh = PiBackend().launch({"name": "w", "cwd": str(tmp_path)}, server, tmp_path)
     assert fresh.argv[fresh.argv.index("--session-id") + 1]
+
+    # a forked worker starts from another session's conversation, into its own new id
+    forked = PiBackend().launch({"name": "w", "cwd": str(tmp_path), "fork_session": "src-7"}, server, tmp_path)
+    assert forked.argv[forked.argv.index("--fork") + 1] == "src-7"
+    assert forked.argv[forked.argv.index("--session-id") + 1]
+    # once the worker has its own conversation the fork is done, and that session is used
+    after = PiBackend().launch(dict(member, session_ready=True, fork_session="src-7"), server, tmp_path)
+    assert "--fork" not in after.argv
+    assert after.argv[after.argv.index("--session-id") + 1] == "sess-9"
 
     # the MCP entry is written once, exposed as direct tools, and an existing one is kept
     config = tmp_path / "pi" / "mcp.json"
