@@ -218,8 +218,9 @@ def worker_rules(name: str, title: str, boss: str, seq: int, brief: str, extras:
 
 WORKSPACE_NOTE = """\
 7. You work in your own copy of the repository: {path} on branch `{branch}`.
-   It starts at the last commit; changes others have not committed are not in
-   it. Commit your work there and say which commits in your [done] post.
+   It starts at the last commit plus whatever was uncommitted in the checkout it
+   was made from, so that work is already here. Commit your work there and say which
+   commits in your [done] post.
 """
 
 CHANNEL_NOTE = """\
