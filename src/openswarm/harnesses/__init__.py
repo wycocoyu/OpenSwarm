@@ -11,13 +11,14 @@ import os
 from typing import Any
 
 from .agy import AgyBackend
+from .pi import PiBackend
 from .base import PROMPT_ARG, SERVER_NAME, Backend, Launch, TurnResult, worker_access, worker_mode
 from .claude import ClaudeBackend
 from .codex import CodexBackend
 from .dsh import DshBackend
 
 # In this order when nothing else picks one (see ``default_backend``).
-HARNESSES: tuple[Backend, ...] = (ClaudeBackend(), CodexBackend(), DshBackend(), AgyBackend())
+HARNESSES: tuple[Backend, ...] = (ClaudeBackend(), CodexBackend(), DshBackend(), AgyBackend(), PiBackend())
 BACKENDS: dict[str, Backend] = {b.name: b for b in HARNESSES}
 
 
@@ -58,5 +59,5 @@ def labels() -> dict[str, str]:
     return {b.name: b.label or b.name for b in HARNESSES}
 
 
-__all__ = ["BACKENDS", "HARNESSES", "PROMPT_ARG", "SERVER_NAME", "AgyBackend", "Backend", "ClaudeBackend",
+__all__ = ["BACKENDS", "HARNESSES", "PROMPT_ARG", "SERVER_NAME", "AgyBackend", "Backend", "ClaudeBackend", "PiBackend",
            "CodexBackend", "DshBackend", "Launch", "TurnResult", "catalog", "default_backend", "labels", "worker_access", "worker_mode"]
