@@ -24,8 +24,8 @@ from typing import Any
 
 from . import progress, prompts, watchdog
 from .harnesses import BACKENDS, PROMPT_ARG, Backend, TurnResult, is_quota_error
-from .store import (LIVE_STATES, MAIN, MAX_POST, USER, Swarm, about_to_wake, addressed_to, try_lock, visible,
-                    wake_trigger)
+from .store import (LIVE_STATES, MAIN, MAX_POST, USER, Swarm, about_to_wake, addressed_to, try_lock, wake_trigger,
+                    wakes_for)
 
 POLL_SECONDS = 0.5
 IDLE_EXIT_SECONDS = 15 * 60
@@ -494,16 +494,17 @@ class Daemon:
         A turn starts with the board's head in hand, so the wake check writes off every post that was
         already there whether or not the worker read it, and a second post that landed while the turn
         ran goes unanswered until somebody mentions it again. Here it is promised the next turn
-        instead. Bounded so a member can never loop against itself: only asked when the board advanced
-        during the turn, only for posts newer than both its read cursor and the one that woke this
-        turn, and at most ``PARK_WAKE_LIMIT`` continuations in a row - a budget the guard spends, and
-        that an ordinary wake or a park with nothing outstanding refills.
+        instead, for the same posts ``store.wakes_for`` would have woken it on: a mention written from
+        a channel it is not in counts, and so does any post it can see when it hears them all. Bounded
+        so a member can never loop against itself: only asked when the board advanced during the turn,
+        only for posts newer than both its read cursor and the one that woke this turn, and at most
+        ``PARK_WAKE_LIMIT`` continuations in a row - a budget the guard spends, and that an ordinary
+        wake or a park with nothing outstanding refills.
         """
         if member.get("park_wakes", 0) >= PARK_WAKE_LIMIT:
             return  # it has been waking itself on this: let it park until someone mentions it
-        channels = member.get("channels", [])
         for msg in self.swarm.messages(max(member.get("last_read_seq", 0), turn.wake)):
-            if msg["agent"] != name and visible(msg, channels) and addressed_to(name, msg["text"], channels):
+            if wakes_for(name, member, msg):
                 member["park_wake"] = msg["seq"]
                 member["park_wakes"] = member.get("park_wakes", 0) + 1
                 return

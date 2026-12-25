@@ -1,11 +1,14 @@
+import http.client
 import json
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import pytest
 
+from openswarm import projection
 from openswarm.store import Swarm
 from openswarm.web import BRIEF_LIMIT, make_server
 
@@ -180,6 +183,157 @@ def test_user_post_api(board, tmp_path, monkeypatch):
     assert post(url + "/post", {"text": "hi", "channel": "nope"}, {"X-OpenSwarm": "1"})[0] == 400
     assert post(f"{board}/api/swarm/nope-123/post", {"text": "hi"}, {"X-OpenSwarm": "1"})[0] == 404
     assert post(url + "/post", {"nope": 1}, {"X-OpenSwarm": "1"})[0] == 400
+
+
+# ---- the deterministic views (projection, history, media, stream) ---------
+
+def request(url, headers=None):
+    req = urllib.request.Request(url, headers=headers or {})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return resp.status, dict(resp.headers), resp.read()
+    except urllib.error.HTTPError as err:
+        return err.code, dict(err.headers), err.read()
+
+
+def live(name="w", **fields):
+    member = {"role": "worker", "backend": "claude", "model": "", "state": "waiting", "turns": 1,
+              "brief": "b", "error": "", "wake_mode": "mentions", "parent": "coordinator",
+              "channels": ["main"], "last_read_seq": 0, "last_post_seq": 0}
+    member.update(fields)
+    return name, member
+
+
+def make_board_swarm(tmp_path, title="View", **member_fields):
+    swarm = Swarm.create(title, cwd=str(tmp_path))
+    with swarm.edit() as state:
+        name, member = live(**member_fields)
+        state["members"][name] = member
+    return swarm
+
+
+def test_projection_endpoint_caches_by_etag(board, tmp_path):
+    swarm = make_board_swarm(tmp_path, state="working")
+    url = f"{board}/api/swarm/{swarm.id}/projection"
+    status, headers, body = request(url)
+    tag = headers["ETag"]
+    data = json.loads(body)
+    assert status == 200 and tag.startswith('W/"') and headers["Content-Type"].startswith("application/json")
+    assert headers["Cache-Control"] == "no-store"
+    assert data["swarm_id"] == swarm.id and data["plan"]["present"] is False and data["closed"] is False
+    assert [m["name"] for m in data["members"]] == ["coordinator", "w"], "the coordinator leads the rows"
+    assert [m for m in data["members"] if m["name"] == "coordinator"][0]["task"] is None
+    assert data["counts"]["working"] == 1
+    assert data["threads"][0]["tasks"][0]["state"] == "active", "a turn in flight is the only running task"
+    assert [m for m in data["members"] if m["name"] == "w"][0]["activity"] is not None
+
+    cached = request(url, {"If-None-Match": tag})
+    assert cached[:1] == (304,) and cached[2] == b"" and cached[1]["ETag"] == tag
+    assert request(url, {"If-None-Match": '*'})[0] == 304
+    swarm.update_member("w", state="waiting")
+    swarm.post("w", "@coordinator [done] shipped")
+    changed = request(url, {"If-None-Match": tag})
+    assert changed[0] == 200 and changed[1]["ETag"] != tag
+    assert json.loads(changed[2])["threads"][0]["tasks"][0]["state"] == "done"
+    assert request(f"{board}/api/swarm/nope-999/projection")[0] == 404
+
+    broken = Swarm.create("Half written", cwd=str(tmp_path))
+    broken.state_path.write_text("{not json", encoding="utf-8")
+    assert request(f"{board}/api/swarm/{broken.id}/projection")[0] == 503
+
+
+def test_projection_names_a_live_member_with_no_task(board, tmp_path):
+    """The warnings a coordinator has to act on must reach a viewer, not only the write path."""
+    swarm = make_board_swarm(tmp_path, "Gaps")
+    projection.write_plan(swarm, {"goal": {"title": "Ship the view"}, "tasks": {}})
+    data = json.loads(request(f"{board}/api/swarm/{swarm.id}/projection")[2])
+    assert data["plan"]["present"] is True
+    assert [m["name"] for m in data["members"] if m["role"] == "worker"] == ["w"]
+    assert any(note.startswith("w is live with no task") for note in data["plan"]["warnings"])
+
+
+def test_messages_endpoint_pages_backwards(board, tmp_path):
+    swarm = make_board_swarm(tmp_path, "History")
+    for index in range(25):
+        swarm.post("w", f"@coordinator note {index}")
+    url = f"{board}/api/swarm/{swarm.id}/messages"
+    everything = json.loads(request(url)[2])
+    assert everything["total_count"] == 25 and everything["has_earlier"] is False
+    assert [m["seq"] for m in everything["messages"]] == list(range(1, 26))
+    assert everything["messages"][0]["mentions"] == ["coordinator"]
+
+    first = json.loads(request(f"{url}?limit=10")[2])
+    assert [m["seq"] for m in first["messages"]] == list(range(16, 26))
+    assert first["has_earlier"] is True and first["next_before"] == 16
+    second = json.loads(request(f"{url}?limit=10&before={first['next_before']}")[2])
+    assert [m["seq"] for m in second["messages"]] == list(range(6, 16))
+    assert json.loads(request(f"{url}?before=3")[2])["messages"][-1]["seq"] == 2
+    assert json.loads(request(f"{url}?limit=0")[2])["messages"][-1]["seq"] == 25
+    assert len(json.loads(request(f"{url}?limit=99999")[2])["messages"]) == 25
+    tail = json.loads(request(f"{url}?limit=200")[2])["messages"]
+    legacy = json.loads(request(f"{board}/api/swarm/{swarm.id}?since=0")[2])["messages"]
+    assert [m["seq"] for m in tail] == [m["seq"] for m in legacy]
+
+    assert request(f"{url}?before=x")[0] == 400 and request(f"{url}?limit=x")[0] == 400
+    assert request(f"{board}/api/swarm/nope-999/messages")[0] == 404
+
+
+def test_media_endpoint_only_serves_what_the_swarm_declared(board, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    swarm = Swarm.create("Shots", cwd=str(work))
+    with swarm.edit() as state:
+        name, member = live(cwd=str(work))
+        state["members"][name] = member
+    png = work / "shot.png"
+    png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 40)
+    url = f"{board}/api/swarm/{swarm.id}/media"
+    status, headers, body = request(f"{url}?path={urllib.parse.quote(str(png))}")
+    assert status == 200 and headers["Content-Type"] == "image/png" and body == png.read_bytes()
+    (tmp_path / "elsewhere.png").write_bytes(b"\x89PNG\r\n\x1a\nsmall")
+    for path, expected in ((str(tmp_path / "elsewhere.png"), 403), (str(work / "../elsewhere.png"), 403),
+                           ("/etc/passwd", 403), ("", 404), (str(work / "gone.png"), 404), (str(work), 404)):
+        assert request(f"{url}?path={urllib.parse.quote(path)}")[0] == expected, path
+    (work / "note.txt").write_text("plain", encoding="utf-8")
+    assert request(f"{url}?path={urllib.parse.quote(str(work / 'note.txt'))}")[0] == 404
+    (work / "big.png").write_bytes(b"0" * (8 * 1024 * 1024 + 1))
+    assert request(f"{url}?path={urllib.parse.quote(str(work / 'big.png'))}")[0] == 413
+    assert request(f"{board}/api/swarm/nope-999/media?path={urllib.parse.quote(str(png))}")[0] == 404
+
+
+def read_frames(fp, count):
+    """The next ``count`` SSE frames off an open stream, as ``(event, data)``."""
+    out = []
+    while len(out) < count:
+        line = fp.readline().decode("utf-8")
+        if not line.startswith("event: "):
+            continue
+        data = fp.readline().decode("utf-8")
+        fp.readline()  # the blank line that closes a frame
+        out.append((line[len("event: "):].strip(), data.split(":", 1)[1].strip()))
+    return out
+
+
+def test_events_stream_pushes_the_view_and_new_posts(board, tmp_path):
+    swarm = make_board_swarm(tmp_path, "Stream")
+    parts = urllib.parse.urlsplit(board)
+    conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=6)
+    conn.request("GET", f"/api/swarm/{swarm.id}/events")
+    resp = conn.getresponse()
+    assert resp.status == 200 and resp.getheader("Content-Type") == "text/event-stream"
+    try:
+        opening = read_frames(resp.fp, 1)
+        assert opening[0][0] == "projection"
+        assert json.loads(opening[0][1])["head"] == 0 and json.loads(opening[0][1])["progress"] == {"done": 0, "total": 1}
+        swarm.post("user", "@w look at this")
+        arrived = read_frames(resp.fp, 2)
+        assert [name for name, _ in arrived] == ["message", "projection"]
+        assert json.loads(arrived[0][1])["seq"] == 1 and json.loads(arrived[0][1])["agent"] == "user"
+        assert json.loads(arrived[1][1])["head"] == 1
+    finally:
+        conn.close()
+    assert fetch(f"{board}/api/swarm/{swarm.id}/projection")[0] == 200, "the board still answers"
+    assert fetch(f"{board}/api/swarm/nope-999/events")[0] == 404
 
 
 def test_the_board_starts_swarms_and_manages_agents(board, tmp_path, monkeypatch):

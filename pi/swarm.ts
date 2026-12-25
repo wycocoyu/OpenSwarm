@@ -18,12 +18,23 @@ import { join } from "node:path";
 import type { ExtensionAPI, ToolLoadout, ToolLoadoutChanges } from "@earendil-works/pi-coding-agent";
 import {
   OPENSWARM_BIN,
+  allQuiet,
   cliCommand,
   concerns,
+  headLine,
+  idleWakeDue,
+  idleWakeLine,
+  notices,
   parseJson,
+  postCommand,
   readNew,
   renderPost,
+  replyAwaiting,
   rosterLine,
+  userWaitReminder,
+  type BoardMessage,
+  type Opts,
+  type WorkerRow,
 } from "./board.ts";
 
 const INSTALL_HINT =
@@ -43,37 +54,100 @@ const WAKE_LIMIT = 20;
 /** Lines a rendered result shows before it is cut. */
 const RENDER_LIMIT = 30;
 
-const ACTIONS = ["add", "status", "kill", "stop", "revive", "models", "new-swarm"] as const;
+/**
+ * What this surface offers: the 14 actions of the MCP `swarm` tool (`src/openswarm/server.py`) plus
+ * the two verbs only the command line has (`stop`, `new-swarm`). `tests/js/parity.test.mjs` fails if
+ * the two lists drift apart.
+ */
+export const ACTIONS = ["add", "status", "kill", "stop", "revive", "model", "models", "limits", "title",
+  "channel", "list", "resume", "guide", "lessons", "plan", "new-swarm"] as const;
+
+/** Every parameter the MCP `swarm` tool takes, plus the two this surface adds (`all`, `folder`). */
+export const SWARM_PARAMETERS = {
+  type: "object",
+  properties: {
+    action: { type: "string", enum: [...ACTIONS], description: "What to do." },
+    swarm_id: { type: "string", description: "Swarm to act on (see `list`). Omit for the one this session is bound to." },
+    name: { type: "string", description: "Member for add, kill, stop, revive, model or limits. `all` means every one." },
+    brief: { type: "string", description: "For add: what that member owns and what done looks like." },
+    backend: { type: "string", description: "For add or resume: which agent CLI runs it. See `models`." },
+    model: { type: "string", description: "For add or model: model id for that backend." },
+    effort: { type: "string", description: 'For add or model: reasoning effort; "" goes back to the CLI default.' },
+    cwd: { type: "string", description: "For add: folder the worker works in." },
+    tasks: { type: "array", items: { type: "string" }, description: "For add: one slice per worker (<name>-1..-k); brief is the shared part." },
+    n: { type: "number", description: "For add: how many copies of `name` to start." },
+    fork: { type: "string", description: 'For add: start from "<member>" or "coordinator" instead of cold.' },
+    workspace: { type: "string", description: "For add: inherit (default) | worktree | clone." },
+    channels: { type: "array", items: { type: "string" }, description: "For add: channels to put the worker in." },
+    limits: { type: "object", description: "For add or limits: minutes {stall_minutes, grace_minutes, max_minutes}." },
+    op: { type: "string", enum: ["create", "subscribe", "unsubscribe", "list", "archive"], description: "For channel." },
+    channel: { type: "string", description: "For channel: which one; for post and read: where to post or what to read." },
+    topic: { type: "string", description: "For channel create: what the channel is for." },
+    title: { type: "string", description: "For title: rename the swarm; for new-swarm: its name." },
+    text: { type: "string", description: "For lessons: replace the cross-swarm lessons with this text." },
+    plan: { type: "object", description: "For plan: what to save {goal, tasks, threads: [{id, title, goal, members}]}. Omit to read the plan on disk." },
+    all: { type: "boolean", description: "For kill, stop, revive, model or limits: every member that fits, not one name." },
+    folder: { type: "string", description: "For new-swarm: folder the swarm works in (default: this session's)." },
+  },
+  required: ["action"],
+  additionalProperties: false,
+};
+
+/** Every parameter the MCP `read_board` tool takes. */
+export const READ_BOARD_PARAMETERS = {
+  type: "object",
+  properties: {
+    swarm_id: { type: "string", description: "Swarm to read (see `list`). Omit for the one this session is bound to." },
+    since: { type: "number", description: "Read posts after this number. Omit for your cursor." },
+    limit: { type: "number", description: "Most posts to return." },
+    seqs: { type: "array", items: { type: "number" }, description: "These posts and no others." },
+    channel: { type: "string", description: 'One channel, or "*" for all of them.' },
+    status: { type: "boolean", description: "Show the roster instead of posts." },
+  },
+  additionalProperties: false,
+};
+
 const BOARD_TOOLS = new Set(["swarm", "post_message", "read_board", "swarm_wait"]);
 
-type Flags = Record<string, string | number | boolean>;
-type Opt = Record<string, string | number | boolean | undefined>;
 type Outcome = { ok: boolean; text: string; data: unknown };
-type BoardPost = { seq: number; agent: string; text: string; channel?: string };
+type BoardPost = BoardMessage;
 type Renderable = { details?: unknown; content?: unknown };
 type Themeish = { fg?: (kind: string, text: string) => string };
 type BoardArgs = {
   action?: string;
+  swarm_id?: string;
   name?: string;
   brief?: string;
   backend?: string;
   model?: string;
   effort?: string;
+  cwd?: string;
+  tasks?: string[];
+  n?: number;
+  fork?: string;
+  workspace?: string;
+  channels?: string[];
+  limits?: Record<string, number>;
+  plan?: Record<string, unknown>;
+  op?: string;
+  topic?: string;
   title?: string;
+  text?: string;
   folder?: string;
   all?: boolean;
-  text?: string;
   channel?: string;
   since?: number;
   limit?: number;
+  seqs?: number[];
   status?: boolean;
   mentions_only?: boolean;
   timeout?: number;
 };
 type State = {
   id?: string;
+  head?: number;
   channels?: Record<string, unknown>;
-  members?: Record<string, { channels?: unknown; last_read_seq?: unknown }>;
+  members?: Record<string, WorkerRow & { channels?: unknown; last_read_seq?: unknown }>;
 };
 type Payload = {
   swarm_id?: string;
@@ -112,10 +186,12 @@ function fields(raw: unknown): Payload {
 }
 
 /** Drop what the caller left out, so a verb never sees an empty or false flag. */
-function only(opts: Opt): Flags {
-  const out: Flags = {};
+function only(opts: Opts): Opts {
+  const out: Opts = {};
   for (const [key, value] of Object.entries(opts)) {
-    if (value !== undefined && value !== null && value !== "" && value !== false) out[key] = value;
+    if (value === undefined || value === null || value === "" || value === false) continue;
+    if (Array.isArray(value) && !value.length) continue;
+    out[key] = value;
   }
   return out;
 }
@@ -163,7 +239,7 @@ async function run(argv: string[], verb: string, timeoutMs: number, signal: Abor
 function call(
   verb: string,
   args: string[] = [],
-  opts: Opt = {},
+  opts: Opts = {},
   timeoutMs = CALL_TIMEOUT_MS,
   signal: AbortSignal | undefined = undefined,
 ): Promise<Outcome> {
@@ -284,6 +360,13 @@ export default function openswarm(pi: ExtensionAPI): void {
   let delivered = 0;
   let watcher: ReturnType<typeof setInterval> | undefined;
   let ticking = false;
+  /** The stance the last `swarm_wait` took: false `mentions_only` means anything in view counts. */
+  let anyPost = false;
+  /** Consecutive passes that found every live worker parked, and where the board stood at the last nudge. */
+  let quietPasses = 0;
+  let nudged = { head: 0, at: 0 };
+  /** Set by a prompt from the person, cleared by the first assistant message with visible text. */
+  let awaitingReply = false;
 
   const member = (): string => (process.env.OPENSWARM_MEMBER || "").trim() || "coordinator";
 
@@ -336,9 +419,14 @@ export default function openswarm(pi: ExtensionAPI): void {
     startWatch();
   }
 
-  /** The swarm this session speaks for, so a later swarm cannot be read by accident. */
-  function swarmArgs(): string[] {
-    return boundId ? [boundId] : [];
+  /**
+   * The swarm a call speaks for: the id the model named, else the bound one, so a later swarm cannot
+   * be read by accident and a session can still reach another swarm it was told about by `list`.
+   */
+  function targetArgs(p: BoardArgs = {}): string[] {
+    const named = String(p.swarm_id || "").trim();
+    const id = named || boundId;
+    return id ? [id] : [];
   }
 
   /**
@@ -347,7 +435,7 @@ export default function openswarm(pi: ExtensionAPI): void {
    * only when this swarm actually has one: `mark_read` skips a name that is not a member, and a
    * swarm the user leads has no coordinator, so posting as one would be refused.
    */
-  function asFlag(): Opt {
+  function asFlag(): Opts {
     const fromEnv = (process.env.OPENSWARM_MEMBER || "").trim();
     if (fromEnv) return { as: fromEnv };
     return readState(boundDir).members?.[member()] ? { as: member() } : {};
@@ -371,7 +459,7 @@ export default function openswarm(pi: ExtensionAPI): void {
   async function board(
     verb: string,
     args: string[] = [],
-    opts: Opt = {},
+    opts: Opts = {},
     timeoutMs = CALL_TIMEOUT_MS,
     signal: AbortSignal | undefined = undefined,
   ): Promise<Outcome> {
@@ -380,31 +468,64 @@ export default function openswarm(pi: ExtensionAPI): void {
     return outcome;
   }
 
+  /** A board message that starts a turn here: queued behind a running turn, and a run when idle. */
+  function wake(customType: string, content: string, details: Record<string, unknown>): void {
+    pi.sendMessage({ customType, content, display: true, details }, { deliverAs: "followUp", triggerTurn: true });
+  }
+
+  /**
+   * Nudge a coordinator that nothing addressed it while the workers went quiet. An MCP coordinator gets
+   * `for_you` on every tool result and can block in `swarm_wait`; this surface ends its turn instead, so
+   * a worker that forgets `@coordinator` would otherwise sit on its answer with nobody coming back.
+   */
+  function considerIdle(): void {
+    const state = readState(boundDir);
+    const head = number(state.head) ?? 0;
+    const members = state.members || {};
+    if (!allQuiet(members)) {
+      quietPasses = 0;
+      return;
+    }
+    quietPasses += 1;
+    const posts = readNew(tail(join(boundDir, "board.jsonl")), nudged.head).filter((post) => post.agent !== member());
+    const channels = channelsOf();
+    if (!idleWakeDue({
+      head,
+      lastHead: nudged.head,
+      lastAt: nudged.at,
+      now: Date.now(),
+      stable: quietPasses,
+      addressed: posts.some((post) => concerns(member(), post, channels)),
+    })) return;
+    const since = nudged.head;
+    nudged = { head, at: Date.now() };
+    quietPasses = 0;
+    wake("openswarm_idle", idleWakeLine({ head, since, posts, roster: rosterLine({ members }) }), { head });
+  }
+
   /** A post that reached this member starts a turn; nobody has to type to see it. */
   async function tick(): Promise<void> {
     if (ticking || !boundDir) return;
     ticking = true;
     try {
       const fresh = readNew(tail(join(boundDir, "board.jsonl")), delivered);
-      if (!fresh.length) return;
-      const outcome = await call("read", swarmArgs(), asFlag());
-      const reported = fields(outcome.data).messages;
-      const list = Array.isArray(reported) ? (reported as BoardPost[]) : fresh;
-      const posts = list.slice(0, WAKE_LIMIT);
-      const channels = channelsOf();
-      // What this session already injected or showed the model is not new, whoever the board
-      // thinks is reading: a swarm the user leads has no coordinator, so its cursor stays 0.
-      const mine = posts.filter((post) => post.seq > delivered && concerns(member(), post, channels));
-      delivered = Math.max(delivered, highest(posts), Array.isArray(reported) ? highest(list) : 0);
-      sync(outcome.data);
-      if (!mine.length) return;
-      // Pi's sendCustomMessage takes deliverAs "nextTurn" before triggerTurn and only queues it
-      // (agent-session.js:2050, drained inside _startRun at :1653), so an idle session never
-      // starts. followUp starts the run when idle and queues behind the turn when it does not.
-      pi.sendMessage(
-        { customType: "openswarm_board", content: mine.map(renderPost).join("\n"), display: true, details: { posts: mine } },
-        { deliverAs: "followUp", triggerTurn: true },
-      );
+      if (fresh.length) {
+        const outcome = await call("read", targetArgs(), asFlag());
+        const reported = fields(outcome.data).messages;
+        const list = Array.isArray(reported) ? (reported as BoardPost[]) : fresh;
+        const posts = list.slice(0, WAKE_LIMIT);
+        const channels = channelsOf();
+        // What this session already injected or showed the model is not new, whoever the board
+        // thinks is reading: a swarm the user leads has no coordinator, so its cursor stays 0.
+        const mine = posts.filter((post) => post.seq > delivered && notices(member(), post, channels, anyPost));
+        delivered = Math.max(delivered, highest(posts), Array.isArray(reported) ? highest(list) : 0);
+        sync(outcome.data);
+        if (mine.length) {
+          wake("openswarm_board", mine.map(renderPost).join("\n"), { posts: mine });
+          return;
+        }
+      }
+      considerIdle();
     } catch (error) {
       // boundary: the board can change under a pass; report it and let the next pass catch up.
       console.error(`openswarm board pass: ${why(error)}`);
@@ -417,67 +538,77 @@ export default function openswarm(pi: ExtensionAPI): void {
     name: "swarm",
     label: "Swarm",
     description:
-      "Manage the swarm this session is bound to. Actions:\n" +
-      "`add`: start a worker (`name`, `brief`, `backend`, `model`, `effort`); the brief is posted to it.\n" +
+      "Manage the swarm this session is bound to (or `swarm_id` for another one). Actions:\n" +
+      "`add`: start a worker (`name`, `brief`, `backend`, `model`, `effort`, `cwd`, `tasks`, `n`,\n" +
+      "`fork`, `workspace`, `channels`, `limits`); the brief is posted to it.\n" +
       "`status`: every member, its state, its wake mode and its board positions.\n" +
       "`kill`: end a member, keeping its conversation for `revive` (`all`: every live one).\n" +
       "`stop`: end a member's current turn only.\n" +
       "`revive`: bring back an ended member (`all`: every ended one).\n" +
+      "`model`: switch a member's model or effort from its next turn.\n" +
       "`models`: the backends and models a worker can run on.\n" +
-      "`new-swarm`: start a swarm in a folder (`title`, `folder`) and bind to it.\n" +
-      "Not offered here: switching a member's model, changing stall limits, renaming the swarm, " +
-      "channels, listing your swarms, the coordinator guide and the cross-swarm lessons " +
-      "(issue #25 tracks them). Reach them with the `openswarm` command line instead.",
-    promptSnippet: "Add, stop, end, revive or list swarm members; start a new swarm.",
-    parameters: {
-      type: "object",
-      properties: {
-        action: { type: "string", enum: [...ACTIONS], description: "What to do." },
-        name: { type: "string", description: "Member for add, kill, stop or revive. `all` means every one." },
-        brief: { type: "string", description: "For add: what that member owns and what done looks like." },
-        backend: { type: "string", description: "For add: which agent CLI runs it. See `models`." },
-        model: { type: "string", description: "For add: model id for that backend." },
-        effort: { type: "string", description: "For add: reasoning effort." },
-        title: { type: "string", description: "For new-swarm: a short name for the job." },
-        folder: { type: "string", description: "For new-swarm: folder the swarm works in (default: this session's)." },
-        all: { type: "boolean", description: "For kill or revive: every member that fits, not one name." },
-      },
-      required: ["action"],
-      additionalProperties: false,
-    },
+      "`limits`: show (`name`) or set (`name`, `limits`) when a turn counts as stuck.\n" +
+      "`title`: rename the swarm. `channel`: `op` create|subscribe|unsubscribe|list|archive.\n" +
+      "`list`: your swarms, newest first. `resume`: lead a swarm the user started.\n" +
+      "`guide`: the coordinator guide. `lessons`: cross-swarm lessons (`text` to replace them).\n" +
+      "`plan`: read the saved plan, or write one (`plan`: the goal, one task per worker, threads as a list).\n" +
+      "`new-swarm`: start a swarm in a folder (`title`, `folder`) and bind to it.",
+    promptSnippet: "Add, stop, end, revive or switch swarm members; channels, titles, limits, guide and lessons.",
+    parameters: SWARM_PARAMETERS,
     prepareLoadout: oneSurface,
     async execute(_toolCallId, raw, signal, _onUpdate, ctx) {
       const p = params(raw);
       const action = p.action || "status";
-      const opts: Opt = {};
-      let args: string[] = [];
-      if (action === "add") {
-        if (!boundId) return toPi({ ok: false, text: "swarm add needs a swarm: run action new-swarm first, or set OPENSWARM_DIR", data: null });
-        args = [boundId];
-        opts.name = p.all ? "all" : p.name;
-        opts.brief = p.brief;
-        opts.backend = p.backend;
-        opts.model = p.model;
-        opts.effort = p.effort;
-        if (!opts.name) return toPi({ ok: false, text: "swarm add needs `name`: the member to start", data: null });
-      } else if (action === "kill" || action === "stop" || action === "revive") {
-        args = swarmArgs();
-        opts.name = p.all ? "all" : p.name;
-        if (!opts.name) return toPi({ ok: false, text: `swarm ${action} needs \`name\`, or all: true`, data: null });
-      } else if (action === "new-swarm") {
-        if (!p.title) return toPi({ ok: false, text: "swarm new-swarm needs `title`: a short name for the job", data: null });
-        opts.title = p.title;
-        opts.folder = p.folder || ctx.cwd;
-        const made = await board(action, args, opts, NEW_SWARM_TIMEOUT_MS, signal);
+      const target = targetArgs(p);
+      if (action === "new-swarm") {
+        const made = await board(action, [], only({ title: p.title, folder: p.folder || ctx.cwd }), NEW_SWARM_TIMEOUT_MS, signal);
         await lead();
         return toPi(made);
-      } else if (action === "models") {
-        return toPi(await call(action, [], {}, ADD_TIMEOUT_MS, signal));
-      } else if (action === "status") {
-        args = swarmArgs();
       }
-      const timeout = action === "add" ? ADD_TIMEOUT_MS : action === "new-swarm" ? NEW_SWARM_TIMEOUT_MS : CALL_TIMEOUT_MS;
-      return toPi(await board(action, args, opts, timeout, signal));
+      if (action === "models" || action === "list" || action === "guide") {
+        return toPi(await call(action, [], {}, CALL_TIMEOUT_MS, signal));
+      }
+      if (action === "lessons") return toPi(await call(action, p.text ? [p.text] : [], {}, CALL_TIMEOUT_MS, signal));
+      if (action === "resume") {
+        const joined = await board(action, target, only({ backend: p.backend }), NEW_SWARM_TIMEOUT_MS, signal);
+        claimed = boundId;
+        return toPi(joined);
+      }
+      if (!target.length) {
+        return toPi({ ok: false, text: `swarm ${action} needs a swarm: run action new-swarm first, or set OPENSWARM_DIR`, data: null });
+      }
+      let opts: Opts = {};
+      if (action === "add") {
+        opts = only({
+          name: p.name,
+          brief: p.brief,
+          backend: p.backend,
+          model: p.model,
+          effort: p.effort,
+          cwd: p.cwd,
+          tasks: p.tasks,
+          n: p.n,
+          fork: p.fork,
+          workspace: p.workspace,
+          channel: p.channels,
+          limits: p.limits ? JSON.stringify(p.limits) : undefined,
+        });
+      } else if (action === "kill" || action === "stop" || action === "revive" || action === "model" || action === "limits") {
+        opts = only({
+          name: p.all ? "all" : p.name,
+          model: action === "model" ? p.model : undefined,
+          effort: action === "model" ? p.effort : undefined,
+          limits: action === "limits" && p.limits ? JSON.stringify(p.limits) : undefined,
+        });
+      } else if (action === "channel") {
+        opts = only({ op: p.op, channel: p.channel, topic: p.topic, name: p.name });
+      } else if (action === "title") {
+        opts = only({ title: p.title });
+      } else if (action === "plan") {
+        opts = only({ plan: p.plan ? JSON.stringify(p.plan) : undefined });
+      }
+      const timeout = action === "add" ? ADD_TIMEOUT_MS : CALL_TIMEOUT_MS;
+      return toPi(await board(action, target, opts, timeout, signal));
     },
   });
 
@@ -493,6 +624,7 @@ export default function openswarm(pi: ExtensionAPI): void {
     parameters: {
       type: "object",
       properties: {
+        swarm_id: { type: "string", description: "Swarm to post to (see the swarm tool's `list`). Omit for the bound one." },
         text: { type: "string", description: "The post." },
         channel: { type: "string", description: "Channel to post to. Omit for your home channel." },
       },
@@ -503,13 +635,7 @@ export default function openswarm(pi: ExtensionAPI): void {
     async execute(_toolCallId, raw, signal) {
       const p = params(raw);
       const text = String(p.text || "").trim();
-      if (!text) return toPi({ ok: false, text: "post_message: the post is empty", data: null });
-      const flags = only({ json: true, ...asFlag(), channel: p.channel });
-      // boundary: the CLI never inserts --, and a swarm id before -- makes argparse reject the
-      // rest, so a post starting with a dash is sent with no id: it lands on the newest swarm.
-      const argv = text.startsWith("-")
-        ? cliCommand("post", [], only({ json: true, ...asFlag(), channel: p.channel })).concat("--", text)
-        : cliCommand("post", swarmArgs().concat(text), flags);
+      const argv = postCommand(targetArgs(p)[0] || "", text, only({ json: true, ...asFlag(), channel: p.channel }));
       const outcome = await run(argv, "post", CALL_TIMEOUT_MS, signal);
       sync(outcome.data);
       return toPi(outcome);
@@ -524,21 +650,18 @@ export default function openswarm(pi: ExtensionAPI): void {
       "read yet, and your cursor moves past them.\n" +
       "`since`: read everything after that post number (0 = from the start).\n" +
       "`limit`: most posts to return.\n" +
-      "`status`: instead of posts, every member's state and board positions.",
+      "`seqs`: these posts and no others.\n" +
+      "`channel`: one channel's posts, or `*` for all of them.\n" +
+      "`status`: instead of posts, every member's state, wake mode and board positions.",
     promptSnippet: "Read unseen board posts, or the roster with status.",
-    parameters: {
-      type: "object",
-      properties: {
-        since: { type: "number", description: "Read posts after this number. Omit for your cursor." },
-        limit: { type: "number", description: "Most posts to return." },
-        status: { type: "boolean", description: "Show the roster instead of posts." },
-      },
-      additionalProperties: false,
-    },
+    parameters: READ_BOARD_PARAMETERS,
     prepareLoadout: oneSurface,
     async execute(_toolCallId, raw, signal) {
       const p = params(raw);
-      return toPi(await board("read", swarmArgs(), { ...asFlag(), since: p.since, limit: p.limit, status: p.status }, CALL_TIMEOUT_MS, signal));
+      const read = only({
+        ...asFlag(), since: p.since, limit: p.limit, seqs: p.seqs, channel: p.channel, status: p.status,
+      });
+      return toPi(await board("read", targetArgs(p), read, CALL_TIMEOUT_MS, signal));
     },
   });
 
@@ -548,12 +671,15 @@ export default function openswarm(pi: ExtensionAPI): void {
     description:
       "Wait for the next post that concerns you. Pass the highest post number you have actually read " +
       "as `since`, not the board head. `mentions_only` true (the default) wakes you only for @you, @all " +
-      "or @#your-channel; false wakes you for any post in your view. It blocks until a post concerns you, " +
-      "every member is idle, or `timeout` seconds pass.",
+      "or @#your-channel; false wakes you for any post in your view, and the watcher here follows that " +
+      "stance too. It blocks until a post concerns you, every member is idle, or `timeout` seconds pass. " +
+      "While the user has a question you have not answered it returns at once with a reminder instead of " +
+      "blocking: answer them first.",
     promptSnippet: "Block until a post concerns you, or the board goes idle.",
     parameters: {
       type: "object",
       properties: {
+        swarm_id: { type: "string", description: "Swarm to wait on (see the swarm tool's `list`). Omit for the bound one." },
         since: { type: "number", description: "Wake for posts after this number." },
         mentions_only: { type: "boolean", description: "Wake only for posts naming you (default true)." },
         timeout: { type: "number", description: "Seconds to wait (default: the CLI's, 600)." },
@@ -565,9 +691,12 @@ export default function openswarm(pi: ExtensionAPI): void {
     executionMode: "sequential",
     async execute(_toolCallId, raw, signal) {
       const p = params(raw);
-      const opts: Opt = { since: p.since, timeout: p.timeout, "any-post": p.mentions_only === false };
+      const reminder = userWaitReminder(awaitingReply);
+      if (reminder) return toPi({ ok: true, text: reminder, data: null });
+      anyPost = p.mentions_only === false;
       const seconds = number(p.timeout) ?? 600;
-      return toPi(await board("wait", swarmArgs(), { ...asFlag(), ...opts }, seconds * 1000 + 15000, signal));
+      const opts: Opts = { ...asFlag(), since: p.since, timeout: p.timeout, "any-post": p.mentions_only === false };
+      return toPi(await board("wait", targetArgs(p), only(opts), seconds * 1000 + 15000, signal));
     },
   });
 
@@ -602,7 +731,7 @@ export default function openswarm(pi: ExtensionAPI): void {
       }
       sync(created.data);
       await lead();
-      const roster = fields((await board("status", swarmArgs())).data);
+      const roster = fields((await board("status", targetArgs())).data);
       const body = [
         `swarm ${boundId || "(unknown)"}`,
         roster.members ? rosterLine({ members: roster.members }) : "(no roster yet)",
@@ -617,6 +746,25 @@ export default function openswarm(pi: ExtensionAPI): void {
   pi.on("session_start", () => {
     void lead();
     startWatch();
+  });
+
+  /**
+   * Where the board stands, in one line at the start of a turn. An MCP coordinator is told this by
+   * `for_you` in every result; this surface ends its turn to answer the user, so without it a
+   * coordinator starts a turn not knowing what arrived while it was away.
+   */
+  pi.on("before_agent_start", (event) => {
+    if (event.messageType === "user") awaitingReply = true;
+    if (!boundDir) return;
+    const head = number(readState(boundDir).head) ?? 0;
+    if (!head) return;
+    return {
+      message: { customType: "openswarm_head", content: headLine(head, delivered), display: false, details: { head, read: delivered } },
+    };
+  });
+
+  pi.on("message_end", (event) => {
+    awaitingReply = replyAwaiting(awaitingReply, event.message as { role?: string; content?: unknown });
   });
   pi.on("session_shutdown", () => {
     stopWatch();

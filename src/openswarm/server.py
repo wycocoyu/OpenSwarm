@@ -22,7 +22,7 @@ from typing import Any, Literal
 import anyio
 from mcp.server.fastmcp import FastMCP
 
-from . import compat, lessons, prompts, team, watchdog
+from . import compat, lessons, projection, prompts, team, watchdog
 from .harnesses import BACKENDS, catalog, default_backend, worker_access
 from .daemon import ensure_daemon
 from .store import (LIVE_STATES, MAIN, NAME_RE, WAIT_BEAT, Swarm, about_to_wake, addressed_to, channel_of,
@@ -342,14 +342,14 @@ def build_server() -> FastMCP:
 
     @mcp.tool()
     def swarm(action: Literal["add", "status", "kill", "revive", "model", "models", "limits", "title", "channel",
-                              "list", "resume", "guide", "lessons"],
+                              "list", "resume", "guide", "lessons", "plan"],
               name: str | None = None, brief: str | None = None, backend: str | None = None,
               model: str | None = None, cwd: str | None = None, tasks: list[str] | None = None,
               n: int | None = None, fork: str | None = None, workspace: str | None = None,
               channels: list[str] | None = None, op: str | None = None, channel: str | None = None,
               topic: str | None = None, title: str | None = None, swarm_id: str | None = None,
               limits: dict[str, float] | None = None, text: str | None = None,
-              effort: str | None = None) -> str:
+              plan: dict[str, Any] | None = None, effort: str | None = None) -> str:
         """Manage the swarm. Actions:
         `swarm_id`: the swarm to act on (from add or list). The coordinator passes it to every
         action except list, models, guide and lessons; add with swarm_id "new" and a title
@@ -383,6 +383,15 @@ def build_server() -> FastMCP:
           (default 360, 0 = none) caps any turn. Sets a worker's (or group's) limits, at
           once, also for a running turn; without limits, shows them.
         - title{title}: rename the swarm.
+        - plan{plan?}: the shape of the swarm that the board and `watch` show as progress: the goal,
+          one task per worker, and the workers grouped into threads. Without plan it reads the plan
+          on disk; with plan it saves
+          `{"status": "active"|"closed", "goal": {"title", "line"}, "tasks": {"<member>": {"title",
+          "progress": {"done", "total"}}}, "threads": [{"id", "title", "goal", "members": [...]}]}`
+          and answers with a warning for anything unusable (a live worker with no task, a thread
+          without a title, a field the contract has no room for) instead of dropping it. A task's
+          state is never written here: it comes from what the members posted. Keep it current as
+          workers finish, and set status "closed" with the `[done]` post that ends the swarm.
         - channel{op: create|subscribe|unsubscribe|list|archive, channel, topic?, name?}.
         - list: your swarms, newest first. resume: restart a swarm's daemon after a restart
           and show its status; on a swarm the user started on the board, it makes you its
@@ -394,7 +403,7 @@ def build_server() -> FastMCP:
         if action == "guide":
             text = lessons.read().strip()
             return prompts.COORDINATOR_GUIDE + (f"\n## Your lessons from earlier swarms\n\n{text}\n" if text else "")
-        if action in ("list", "resume", "title", "lessons") and session.is_worker:
+        if action in ("list", "resume", "title", "lessons", "plan") and session.is_worker:
             raise ValueError(f"only the coordinator can use {action!r}")
         if session.is_worker:
             if swarm_id and str(swarm_id).strip() not in (session.require().id, ""):
@@ -434,6 +443,8 @@ def build_server() -> FastMCP:
             with current.edit() as state:
                 state["title"] = title.strip()
             out = _json({"status": "titled", "title": title.strip()})
+        elif action == "plan":
+            out = _plan(current, plan)
         elif action == "status":
             out = _status(current)
         elif action == "kill":
@@ -455,6 +466,15 @@ def build_server() -> FastMCP:
         except (ValueError, LookupError, AttributeError):
             made = current
         return for_coordinator(made, out)
+
+    def _plan(swarm: Swarm, data: dict[str, Any] | None) -> str:
+        """The plan on disk: read it, or check a new one and save it in place."""
+        if data is None:
+            members = swarm.read_state().get("members") or {}
+            saved, warn = projection.read_plan(swarm, members)
+            return _json({"plan": saved, "warnings": warn,
+                          "note": "pass plan to write it: the goal, one task per worker, the threads"})
+        return _json(projection.write_plan(swarm, data))
 
     def _targets(state: dict[str, Any], name: str | None) -> list[str]:
         """A member name or a ``name-N`` group, limited to what this member may manage."""

@@ -146,6 +146,19 @@ def delivery(state: dict[str, Any], author: str, text: str) -> dict[str, Any]:
     return {"wakes": wakes, "fyi": fyi, "to_user": author != USER and USER in named, "unknown": unknown}
 
 
+def starts_a_turn(state: dict[str, Any], author: str, text: str, channel: str,
+                   named: list[str]) -> bool:
+    """Whether a post gives a live member a turn, so a daemon that has exited on an idle timeout has
+    to be started for it: the members a post names (``delivery``'s ``wakes``), plus the workers that
+    hear everything in their channels (``wake_mode == "any"``), which name nobody when they are woken.
+    """
+    if named:
+        return True
+    msg = {"agent": author, "text": text, "channel": channel}
+    return any(m["role"] == "worker" and m["state"] != "killed" and wakes_for(n, m, msg)
+               for n, m in state["members"].items())
+
+
 def mark_read(swarm: Swarm, name: str, seq: int) -> None:
     """Move ``name``'s read cursor to ``seq``, never backwards.
 
@@ -368,21 +381,30 @@ class Swarm:
                 out.append(msg)
         return out
 
+def wakes_for(name: str, member: dict[str, Any], msg: dict[str, Any]) -> bool:
+    """Whether ``msg`` calls on this worker to act: an @mention reaches it from any channel,
+    and with ``wake_mode == "any"`` so does any other post in its view of the board.
+
+    The one wake rule for a worker (the board tools have their own, which the caller steers
+    with ``mentions_only``). Everything that decides whether a worker gets a turn asks it here,
+    so a post cannot wake a worker in one path and be passed over in another.
+    """
+    if msg["agent"] == name:
+        return False
+    channels = member.get("channels", [])
+    return addressed_to(name, msg["text"], channels) or (
+        member.get("wake_mode") == "any" and visible(msg, channels))
+
+
 def wake_trigger(name: str, member: dict[str, Any], messages: list[dict[str, Any]]) -> int | None:
     """The first post that should wake a parked worker, or ``None``.
 
-    A worker wakes for a post by someone else that it has not read, that came
-    after the point it parked on, that has not already woken it, and that
-    concerns it: an @mention (``wake_mode == "mentions"``), or any post in its
-    view of the board (``wake_mode == "any"``).
+    A worker wakes for a post that it has not read, that came after the point it
+    parked on, that has not already woken it, and that ``wakes_for`` it.
     """
     floor = max(member.get("wait_since", 0), member.get("last_read_seq", 0), member.get("last_woken_seq", 0))
-    any_post = member.get("wake_mode") == "any"
-    channels = member.get("channels", [])
     for msg in messages:
-        if msg["seq"] <= floor or msg["agent"] == name:
-            continue
-        if addressed_to(name, msg["text"], channels) or (any_post and visible(msg, channels)):
+        if msg["seq"] > floor and wakes_for(name, member, msg):
             return msg["seq"]
     return None
 
