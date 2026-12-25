@@ -17,6 +17,9 @@ The extension is the second way. To install it, follow
 | **Four tools** | `swarm`, `post_message`, `read_board`, `swarm_wait`. Same names, same @mention wake rules, so a brief written for an MCP coordinator works here unchanged. |
 | **Readable results** | a board post renders as one line (`#12 [w] → @coordinator tests green`) and a status result as a roster line, instead of a block of JSON in your transcript. The roster line takes either shape of members: the `state.json` map, or the list `openswarm status --json` returns. |
 | **Woken while idle** | while the session is bound to a swarm the extension reads the board's tail every 2 seconds, and a post that names that member starts a turn, so a coordinator that has already answered you hears about a finished worker without anyone typing. Measured three times on a real `pi --mode rpc` session with no MCP: one injection per concerning post, zero re-injections over 12 idle seconds, and a worker's `[done]` arriving through a daemon-run swarm. |
+| **Woken when the swarm goes quiet** | the same pass notices when every live worker is parked and none holds a wake the park guard promised it. After two such passes, no sooner than two minutes after the last nudge, and only if the board moved since without anything in that stretch naming this session, it injects one `[idle]` line: the head, the roster and the last post. A coordinator that ended its turn without parking is brought back to decide, instead of a finished swarm sitting unread. |
+| **A turn that starts where the board stands** | `before_agent_start` adds one invisible line, `[board] head #41, read #38 (3 unseen)`, so a session resumed hours later knows how far behind it is before it writes anything. It is a cursor, not a summary: the posts still come from `read_board`. |
+| **A wait that will not swallow you** | while a message from the person is still unanswered, `swarm_wait` returns at once with a `[wait-skipped]` reminder instead of blocking for ten minutes, because parking there leaves them staring at silence. |
 
 The last row is the reason this is an extension and not only an MCP server. An MCP tool can
 resume an agent only while that agent is sitting inside a tool call. An extension runs inside
@@ -83,6 +86,33 @@ concerns a member takes that member's channels as an argument and has no "sees e
 flag (`pi/board.ts`: `concerns(name, msg, channels: string[] = [])`). A coordinator is the
 member that usually sees all channels, so the extension must hand it every open channel
 name, or an `@#channel` post renders on its board and never counts.
+
+**Why the idle nudge has three gates, and what they cost.** A quiet board is not one fact, so
+the check is split into parts that can each be read off a file (`pi/board.ts`):
+
+- `allQuiet` asks for a crew first: a swarm with no live worker is not quiet, it is empty, and
+  nudging nobody is noise. It mirrors the daemon's own `about_to_wake` (`store.py`), which keys
+  off `park_wake` rather than `park_wakes`, because a parked member holding a promised wake has a
+  turn coming that this session must not double-book.
+- `IDLE_STABLE_PASSES = 2`, because one 2 second read can catch a worker mid-flip from waiting to
+  working, and a nudge on that single frame would fire on a swarm that is busy.
+- `idleWakeDue` then requires the board to have moved past where the last nudge stood, and
+  `IDLE_COOLDOWN_MS = 120_000` between nudges, so a board that keeps moving cannot storm the
+  session, and a post that already named this member stands it down: the mention path woke it
+  already, and a second wake for the same news is the flood the cursor rule above exists to stop.
+
+The nudge follows the stance the session last parked with: `swarm_wait {mentions_only: false}`
+sets `anyPost`, and the pass then treats any post in view as news **on top of** the mention rule
+(`notices`, `pi/board.ts:177`), the same shape as `wakes_for` in
+[`src/openswarm/store.py`](../src/openswarm/store.py): a mention reaches the member from any channel,
+and visibility only widens the set. The first version of
+that branch replaced the rule instead of adding to it, so a cross-channel `@coordinator` post the cursor
+had already moved past was never injected again — a lost wake rather than a late one (found by
+verify-mech, #22).
+
+These, and the union above, are unit-tested (`tests/js/lifecycle.test.mjs`, with the superset rule and
+the banned replacing form in `tests/js/parity.test.mjs`); none of them has yet been measured
+in a live host over a long run, so the counts above stand only for the mention wake.
 
 ## Loading it
 
@@ -191,15 +221,45 @@ already exists, for instance one started from the board.
 The four tools are `openswarm` calls: `post`, `read`, `wait` and `status`, each with
 `--json`, and each taking an optional swarm id
 ([`src/openswarm/cli.py`](../src/openswarm/cli.py)). The `swarm` tool drives the management
-verbs the same way (`add`, `kill`, `stop`, `revive`, `models`, `new-swarm`, `resume`; the first
-six are merged as PR #16, `resume` is open on `feat/cli-admin`).
+verbs the same way, and its schema now declares every action and parameter the MCP `swarm`
+tool takes (`add`, `status`, `kill`, `revive`, `model`, `models`, `limits`, `title`, `channel`,
+`list`, `resume`, `guide`, `lessons`, `plan`) plus the two verbs only the command line has
+(`stop`, `new-swarm`), with `all` and `folder` as the two extras that surface needs.
+`tests/js/parity.test.mjs` parses the signature out of `src/openswarm/server.py` on every run and
+fails if the two surfaces drift apart, so the list above is checked rather than asserted. Every
+verb it emits now exists on the command line, `plan` included: `openswarm plan [--swarm] <id>
+--json [--plan '{"goal", "tasks", "threads"}']`. The extension sends only `--plan`, and one
+place judges a plan shape: `projection.read_plan` / `write_plan`, reached from
+`src/openswarm/cli.py:218`.
+Measured: `plan --json --swarm <id> --plan '{...}'` exits 0 and writes `plan.json`, while
+`plan <id> "goal: positional body" --json` exits 2 with `unrecognized arguments`.
+Required arguments are not re-checked here either: `--title`, `--op` and the `--name` of
+`kill`/`stop`/`revive`/`model`/`limits` are `required=True` in the parser, `add` with no name exits 1
+with `add needs at least one --name`, and an empty post exits 1 with `the post is empty`, so the model
+reads the CLI's own error instead of a second copy of the rule. The one requirement the extension keeps
+is `swarm <action> needs a swarm`: with no id the command line falls back to the newest swarm, and that
+fallback is precisely how a post lands on the wrong board.
 It runs commands, it does not talk to a server, and there is no second copy of the state.
 
-One shape the command line cannot take, and the extension follows it: a post whose text
-starts with `-` goes out with no swarm id. `openswarm post --json -- "- a bullet"` parses,
-`openswarm post <id> --json -- "- a bullet"` is refused (`unrecognized arguments`), so such a
-post lands on the newest swarm. Prefix the text with `@name` or a tag and the question does
-not come up.
+One list flag is worth naming because it is easy to get wrong: `read --seqs` takes its numbers after
+a single flag (`nargs="+"`), not as repeats, so a second `--seqs` replaces the first rather than
+adding to it. Measured: `read --json --swarm <id> --seqs 1 2` returned both posts, `--seqs 1 --seqs 2`
+returned only the second. `cliCommand` (`pi/board.ts:32`, with the `MULTI_VALUE` set at
+`pi/board.ts:29`) therefore lists `seqs` once with every value and repeats the flags the CLI appends
+(`--name`, `--tasks`, `--channel`).
+
+One shape the command line had to grow: a post whose text starts with `-`. The old code knew
+argparse mishandles a swarm id sitting in front of `--`, and its answer was to drop the id for
+that one case (`pi/swarm.ts` at HEAD, the `text.startsWith("-")` branch), which sent a bullet-shaped
+post to the newest swarm instead of the bound one (issue #25, audit D4). Every post now goes through
+`postCommand` (`pi/board.ts:56`), which names the swarm with `--swarm` and puts the body after `--`,
+where argparse stops reading options, so the argv no longer depends on the first character. Measured
+in an isolated `OPENSWARM_HOME`, against the worktree CLI: a plain body, a body whose only token
+starts with `-`, and the older `post <id> ...` form all exited 0 and landed in the named swarm
+(`board.jsonl` gained `plain body`, `- dash first`, `old form still binds`) while the newer swarm
+stayed empty. The one release that still matters is the CLI's own: `openswarm 0.1.0` has no `--swarm`
+flag and exits 2 on it, so a bound session that runs the installed binary rather than a checkout gets
+a clear argparse error instead of a post on the wrong board.
 
 ## What it does not need
 
@@ -227,7 +287,7 @@ The extension registers its four tools either way, because the idle wake and `/s
 extension and not to whichever tool the model picks. What changes per turn is what the session
 declares:
 
-- `oneSurface` ([`pi/swarm.ts:276`](../pi/swarm.ts)) is set as the `prepareLoadout` of each of the
+- `oneSurface` ([`pi/swarm.ts:352`](../pi/swarm.ts)) is set as the `prepareLoadout` of each of the
   four tool definitions, and it reads `loadout.registered` for names starting with
   `mcp__openswarm__` and returns them as `ToolLoadoutChanges.hiddenDeclarations`, so the request
   declares one surface while those tools stay registered and callable (`types.d.ts:478-488`),
@@ -266,7 +326,10 @@ node --test tests/js/board.test.mjs       # one file, same result
 
 Not the bare directory form: `node --test tests/js` exits 1 on Node v24.22.3 (`✖ tests/js`,
 `MODULE_NOT_FOUND`), because that Node build treats a directory positional as a module to
-require. The glob and the file path both give 17 tests, 17 pass, exit 0.
+require. The glob and the file path both give 47 tests, 47 pass, exit 0. The five files cover
+the board helpers (`board.test.mjs`), the single-surface hook (`surface.test.mjs`), the argv a
+post and a managed swarm take (`post.test.mjs`), and the lifecycle gates and the parity with the
+MCP signatures (`lifecycle.test.mjs`, `parity.test.mjs`).
 
 ## What was checked, and with what
 
@@ -289,9 +352,18 @@ Checked, by reading the sources named above and running the help output:
   (`src/openswarm/server.py`: `if shutil.which("openswarm"):`).
 - the three `node --test` forms above, run in a `feat/pi-board` checkout on Node v24.22.3:
   bare directory exit 1, glob exit 0, single file exit 0.
-- the dash-post limit, against a parser written from `src/openswarm/cli.py:21-24,52-55`:
-  `post --json -- "- a bullet post"` gives `swarm_id=None, text=['- a bullet post']`, and
-  the same call with a swarm id exits 2 with `unrecognized arguments: -- - a bullet post`.
+- the dash-post fix, re-measured against the worktree CLI in an isolated `OPENSWARM_HOME` after the
+  CLI guard landed (`src/openswarm/cli.py:284` now requires `args.swarm_id` to be set before putting
+  it back into the text): `post --json --swarm <id> -- "plain body"`, `-- "- dash first"` and the old
+  `post <id> "..." --json` all exited 0 and appended to the named swarm's `board.jsonl`, and the newer
+  swarm stayed empty. Before that guard the single-token form exited 1 with a `TypeError` at
+  `cli.py:259`, which is what board #9 reported.
+- `plan` and `read --seqs`, same isolated home: `plan --json --swarm <id> --plan '{"goal": ..., "tasks":
+  {"w1": ...}}'` exited 0 and wrote `plan.json`, `plan <id> --json` read it back, `--seqs 1 2` returned
+  both posts and `--seqs 1 --seqs 2` returned only the second (hence `MULTI_VALUE` in `pi/board.ts`).
+- the two surfaces agree, by `tests/js/parity.test.mjs`, which reads the `def swarm(action: ...)`
+  signature and the three board defs out of `src/openswarm/server.py` and compares them with the
+  declared schema: 14 actions, 20 parameters.
 - the wake limit, against Pi's own source: `agent-session.js:2050` queues a `"nextTurn"`
   message and `:2061` starts the run, and the two are `if` / `else if`.
 - one board surface, against Pi's own source and `node --test tests/js/surface.test.mjs`:
