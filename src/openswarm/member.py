@@ -23,7 +23,7 @@ from . import watchdog
 from .daemon import ensure_daemon
 from .harnesses import worker_access
 from .store import (LIVE_STATES, MAIN, MAX_POST, USER, Swarm, addressed_to, check_channel, delivery,
-                    mark_read, visible, wake_trigger)
+                    mark_read, starts_a_turn, visible, wake_trigger)
 
 READ_LIMIT = 200
 POLL_SECONDS = 0.25
@@ -92,19 +92,25 @@ def post(swarm: Swarm, name: str, text: str, channel: str = "") -> dict[str, Any
     home = (state["members"].get(name, {}).get("channels") or [MAIN])[0]
     target = check_channel(state, channel or home)
     seq = swarm.post(name, text, target)
-    sent = delivery(swarm.read_state(), name, text)
-    if sent["wakes"]:
+    state = swarm.read_state()
+    sent = delivery(state, name, text)
+    if starts_a_turn(state, name, text, target, sent["wakes"]):
         ensure_daemon(swarm)
     return {"seq": seq, "channel": target, "as": name, "wakes": sent["wakes"], "fyi": sent["fyi"],
             "unknown": sent["unknown"], **head_note(swarm, name)}
 
 
 def read(swarm: Swarm, name: str, since: int | None = None, limit: int = READ_LIMIT,
-         channel: str = "", status: bool = False) -> dict[str, Any]:
-    """The posts ``name`` has not read; its cursor moves past what it is given."""
+         channel: str = "", status: bool = False, seqs: list[int] | None = None) -> dict[str, Any]:
+    """The posts ``name`` has not read; its cursor moves past what it is given. With ``seqs``,
+    exactly those posts instead, and the cursor stays where it is."""
     if status:
         return {"status": "ok", **status_payload(swarm)}
     state = swarm.read_state()
+    if seqs:
+        wanted = {int(s) for s in seqs}
+        picked = [m for m in swarm.messages(min(wanted) - 1) if m.get("seq") in wanted]
+        return {"messages": picked, **head_note(swarm, name)}
     start = state["members"].get(name, {}).get("last_read_seq", 0) if since is None else max(0, since)
     msgs = swarm.messages(start)
     if channel == "*":
