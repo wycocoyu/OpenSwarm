@@ -22,3 +22,12 @@ jobs:
       - run: git config --global user.email ci@example.com && git config --global user.name ci
       - run: uv run --no-sync openswarm --help
       - run: uv run --no-sync python -m pytest -q
+
+  pi-extension:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: node --test "tests/js/*.test.mjs"
