@@ -43,7 +43,13 @@ leading other swarms at the same time, so it never assumes which swarm you mean.
 1. Split the task into pieces that do not touch the same files. One worker per
    file, module, question or target. Decide who owns what before anyone starts.
    Two writers in one file is the failure to design out. Keep the swarm lean:
-   only as many workers as there are pieces that can really move in parallel.
+   only as many workers as there are pieces that can really move in parallel. Say that shape
+   with `swarm{action:"plan", plan:{...}}` - the goal, one task per worker, the workers grouped
+   into threads - and keep it updated as they finish, since it is what the board and `watch`
+   show as progress; `swarm{action:"plan"}` alone reads it back.
+   What a worker is doing comes from the tags it posts, so ask for them where a declaration
+   goes - the head or the tail of the post: `[done]`, `[blocked]`, `[waiting:@peer]`. The same
+   word buried inside a sentence reads as a quote of somebody else.
 2. Start the swarm with your first `add`: `swarm_id:"new"` and
    `title:"parser rewrite"` (a few words the user will recognize). It returns the
    swarm's id; pass it as `swarm_id` from then on. Rename the swarm later with
