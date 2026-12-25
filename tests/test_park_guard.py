@@ -1,9 +1,11 @@
 """The park guard: a member must not sit on a post that named it while its turn ran."""
 
+import json
+
 import pytest
 
 from openswarm.daemon import PARK_WAKE_LIMIT, Daemon
-from openswarm.store import Swarm, about_to_wake, wake_trigger
+from openswarm.store import Swarm, about_to_wake, wake_trigger, wakes_for
 
 from test_core import FakeBackend, _add, _run_until
 from test_server import call as tool_call
@@ -177,3 +179,90 @@ def test_a_pending_wake_keeps_the_daemon_from_exiting(tmp_path):
     assert not daemon.pending()
     swarm.update_member("w", state="waiting", park_wake=1)
     assert daemon.pending(), "a member the guard owes a turn is not done with the swarm"
+
+
+# A worker that never reads the board, ringed three times while its first turn runs. Which of those
+# posts it is owed next depends on the channel it came from and on its wake mode.
+RINGS = """
+import json, sys
+from openswarm.store import Swarm
+swarm = Swarm(sys.argv[1]); name = sys.argv[2]
+with swarm.edit() as st:
+    member = st["members"][name]
+    if member.get("turns", 0) == 0:
+        for n in (1, 2, 3):
+            swarm.append(st, "coordinator", __TEXT__, __CHANNEL__)
+    else:
+        swarm.append(st, name, "@coordinator [done] round " + str(member["turns"]))
+print(json.dumps({"ok": True, "session": "s-" + name}))
+"""
+
+
+def _rings(text: str, channel: str) -> str:
+    return RINGS.replace("__TEXT__", json.dumps(text)).replace("__CHANNEL__", json.dumps(channel))
+
+
+def _parked_in(swarm, name, channels, wake_mode):
+    """A worker that belongs to ``channels`` and wakes on ``wake_mode`` posts, channels and all."""
+    _add(swarm, name)
+    with swarm.edit() as st:
+        st.setdefault("channels", {}).update({c: {"topic": ""} for c in channels})
+        st["members"][name].update(channels=list(channels), wake_mode=wake_mode)
+
+
+def test_a_mention_from_another_channel_earns_its_turns(tmp_path):
+    swarm = Swarm.create("t", cwd=str(tmp_path))
+    _parked_in(swarm, "w", ["ops"], "mentions")
+    daemon = Daemon(swarm, {"fake": FakeBackend(_rings("@w fix round", "design"))})
+    _run_until(daemon, lambda s: s["members"]["w"].get("turns") == 1 + PARK_WAKE_LIMIT and not daemon.turns)
+
+    member = swarm.read_state()["members"]["w"]
+    assert member["park_wakes"] == PARK_WAKE_LIMIT and not member.get("park_wake")
+    assert wake_trigger("w", member, swarm.messages(0)) is None, "the extra turns were the guard's doing"
+    named = [m for m in swarm.messages(1) if m["agent"] == "coordinator"]
+    assert len(named) == 3 and all(m["channel"] == "design" for m in named)
+
+
+def test_a_worker_that_hears_every_post_is_woken_by_one_that_names_nobody(tmp_path):
+    swarm = Swarm.create("t", cwd=str(tmp_path))
+    _parked_in(swarm, "w", ["ops"], "any")
+    daemon = Daemon(swarm, {"fake": FakeBackend(_rings("the nightly run is red", "ops"))})
+    _run_until(daemon, lambda s: s["members"]["w"].get("turns") == 1 + PARK_WAKE_LIMIT and not daemon.turns)
+    assert swarm.read_state()["members"]["w"]["park_wakes"] == PARK_WAKE_LIMIT
+
+
+def test_a_worker_that_hears_mentions_only_ignores_a_post_that_names_nobody(tmp_path):
+    swarm = Swarm.create("t", cwd=str(tmp_path))
+    _parked_in(swarm, "w", ["ops"], "mentions")
+    daemon = Daemon(swarm, {"fake": FakeBackend(_rings("the nightly run is red", "ops"))})
+    _run_until(daemon, lambda s: s["members"]["w"].get("turns") == 1 and not daemon.turns)
+    for _ in range(5):
+        daemon.step()
+    member = swarm.read_state()["members"]["w"]
+    assert member["turns"] == 1 and member["state"] == "waiting"
+    assert not member.get("park_wake") and member["park_wakes"] == 0
+
+
+def test_hearing_every_post_stops_at_the_channels_a_worker_sees(tmp_path):
+    swarm = Swarm.create("t", cwd=str(tmp_path))
+    _parked_in(swarm, "w", ["ops"], "any")
+    daemon = Daemon(swarm, {"fake": FakeBackend(_rings("a note for the others", "design"))})
+    _run_until(daemon, lambda s: s["members"]["w"].get("turns") == 1 and not daemon.turns)
+    for _ in range(5):
+        daemon.step()
+    member = swarm.read_state()["members"]["w"]
+    assert member["turns"] == 1 and not member.get("park_wake") and member["park_wakes"] == 0
+
+
+def test_the_guard_holds_a_worker_for_the_posts_that_wake_it():
+    mentions_only = {"channels": ["ops"], "wake_mode": "mentions"}
+    hears_all = dict(mentions_only, wake_mode="any")
+    named = {"seq": 2, "agent": "coordinator", "text": "@w go", "channel": "design"}
+    note = {"seq": 2, "agent": "coordinator", "text": "a note", "channel": "ops"}
+    hidden = {"seq": 2, "agent": "coordinator", "text": "a note", "channel": "design"}
+    own = {"seq": 2, "agent": "w", "text": "@w talking to myself", "channel": "ops"}
+    assert wakes_for("w", mentions_only, named), "a mention is not gated by the channel it came from"
+    assert not wakes_for("w", mentions_only, note)
+    assert wakes_for("w", hears_all, note)
+    assert not wakes_for("w", hears_all, hidden), "any means every post in view, not every post there is"
+    assert not wakes_for("w", hears_all, own)
